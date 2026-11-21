@@ -34,7 +34,9 @@ final class DictationOverlayController {
 
     func showTranscribing(stage: String = "Transcribing…") {
         ensurePanel()
-        withAnimation(.spring(response: 0.35, dampingFraction: 0.75)) {
+        let reduceMotion = NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
+        let anim: Animation = reduceMotion ? .easeInOut(duration: 0.2) : .spring(response: 0.35, dampingFraction: 0.75)
+        withAnimation(anim) {
             state.mode = .transcribing
             state.stage = stage
         }
@@ -87,15 +89,16 @@ final class DictationOverlayController {
 
 private struct DictationOverlayView: View {
     @ObservedObject var state: DictationOverlayState
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
         ZStack {
             if state.mode == .transcribing {
                 transcribingCard
-                    .transition(.opacity.combined(with: .scale(scale: 0.92)))
+                    .transition(reduceMotion ? .opacity : .opacity.combined(with: .scale(scale: 0.92)))
             } else {
                 recordingCard
-                    .transition(.opacity.combined(with: .scale(scale: 0.92)))
+                    .transition(reduceMotion ? .opacity : .opacity.combined(with: .scale(scale: 0.92)))
             }
         }
         .frame(
@@ -104,7 +107,7 @@ private struct DictationOverlayView: View {
         )
         .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 23))
         .overlay(RoundedRectangle(cornerRadius: 23).stroke(.white.opacity(0.12), lineWidth: 1))
-        .animation(.spring(response: 0.35, dampingFraction: 0.75), value: state.mode)
+        .animation(reduceMotion ? .easeInOut(duration: 0.2) : .spring(response: 0.35, dampingFraction: 0.75), value: state.mode)
         .frame(width: 300, height: 110)
         .preferredColorScheme(.dark)
         .accessibilityElement(children: .ignore)
@@ -181,7 +184,7 @@ private struct DictationOverlayView: View {
 
     private func barHeight(_ index: Int, time: TimeInterval) -> Double {
         let center = 1 - abs(Double(index) - 12) / 14
-        let motion = 0.45 + 0.55 * abs(sin(time * 7 + Double(index) * 0.55))
+        let motion = reduceMotion ? 0.75 : (0.45 + 0.55 * abs(sin(time * 7 + Double(index) * 0.55)))
         return 4 + 35 * center * motion * max(0.04, min(1, state.level))
     }
 }

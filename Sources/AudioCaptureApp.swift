@@ -69,18 +69,23 @@ private final class CaptureAppDelegate: NSObject, NSApplicationDelegate {
 
 private struct CaptureStatusLabel: View {
     @ObservedObject var recorder: Recorder
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
         HStack(spacing: 4) {
             Image(systemName: statusIcon)
                 .foregroundStyle(iconColor)
-                .symbolEffect(.pulse, isActive: recorder.phase == .recording)
-                .symbolEffect(.rotate, isActive: recorder.phase == .transcribing)
+                .symbolEffect(.pulse, isActive: !reduceMotion && recorder.phase == .recording)
+                .symbolEffect(.rotate, isActive: !reduceMotion && recorder.phase == .transcribing)
+                .animation(.easeInOut(duration: 0.2), value: statusIcon)
+                .animation(.easeInOut(duration: 0.2), value: iconColor)
             if recorder.phase == .recording {
                 Text(elapsedTime)
                     .font(.caption.monospacedDigit())
+                    .transition(.opacity)
             }
         }
+        .animation(.easeInOut(duration: 0.2), value: recorder.phase)
         .accessibilityLabel(statusDescription)
     }
 
@@ -124,6 +129,7 @@ private struct CapturePanel: View {
     @Binding var transcriptFilter: TranscriptFilter
     @Environment(\.openSettings) private var openSettings
     @Environment(\.openWindow) private var openWindow
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
@@ -158,6 +164,7 @@ private struct CapturePanel: View {
                 .buttonStyle(.borderless)
                 .controlSize(.large)
                 .help("Settings")
+                .accessibilityLabel("Settings")
         }
     }
 
@@ -347,6 +354,7 @@ private struct CapturePanel: View {
                         .padding(.horizontal, 4)
                         .padding(.vertical, 1.5)
                         .background(.white.opacity(0.22), in: RoundedRectangle(cornerRadius: 3.5))
+                        .accessibilityHidden(true)
                 }
             }
             .frame(maxWidth: .infinity)
@@ -355,6 +363,7 @@ private struct CapturePanel: View {
         .tint(tint)
         .controlSize(.large)
         .help(shortcut != nil ? "\(title) (\(shortcut!))" : title)
+        .accessibilityLabel(shortcut != nil ? "\(title), \(shortcut!)" : title)
     }
 
     private func progress(_ title: String) -> some View {
@@ -396,9 +405,11 @@ private struct CapturePanel: View {
             Label(name, systemImage: symbol)
                 .font(.caption.weight(.medium))
                 .frame(width: 54, alignment: .leading)
+                .accessibilityHidden(true)
 
             GeometryReader { geometry in
                 Capsule().fill(.secondary.opacity(0.16))
+                    .accessibilityHidden(true)
                 Capsule()
                     .fill(
                         LinearGradient(
@@ -412,28 +423,31 @@ private struct CapturePanel: View {
                         )
                     )
                     .frame(width: geometry.size.width * reading.level)
-                    .animation(.easeOut(duration: 0.16), value: reading.level)
+                    .animation(reduceMotion ? nil : .easeOut(duration: 0.16), value: reading.level)
+                    .accessibilityHidden(true)
 
                 if reading.level > 0.05 {
                     Capsule()
                         .fill(reading.level > 0.85 ? Color.red : Color.primary.opacity(0.7))
                         .frame(width: 2, height: 7)
                         .offset(x: max(0, min(geometry.size.width - 2, geometry.size.width * reading.level - 1)), y: -1)
-                        .animation(.easeOut(duration: 0.16), value: reading.level)
+                        .animation(reduceMotion ? nil : .easeOut(duration: 0.16), value: reading.level)
+                        .accessibilityHidden(true)
                 }
             }
             .frame(height: 5)
+            .accessibilityHidden(true)
 
             if reading.frames == 0 {
                 Text(diagnostic)
                     .font(.caption2)
                     .foregroundStyle(.secondary)
                     .lineLimit(1)
+                    .accessibilityHidden(true)
             }
         }
         .accessibilityElement(children: .ignore)
-        .accessibilityLabel("\(name) audio level")
-        .accessibilityValue(reading.frames == 0 ? diagnostic : "\(Int(reading.level * 100)) percent")
+        .accessibilityLabel(reading.frames == 0 ? diagnostic : "\(name) audio active, level \(Int(reading.level * 100)) percent")
     }
 
     @ViewBuilder private var messages: some View {
@@ -456,6 +470,7 @@ private struct RecentTranscripts: View {
     @Binding var selection: SavedTranscript.ID?
     @Binding var filter: TranscriptFilter
     @Environment(\.openWindow) private var openWindow
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var copiedID: SavedTranscript.ID?
 
     private var recent: ArraySlice<SavedTranscript> {

@@ -1,5 +1,6 @@
 import AppKit
 import os
+import UniformTypeIdentifiers
 
 private let log = Logger(subsystem: "AudioCapture", category: "TranscriptLibrary")
 
@@ -39,6 +40,7 @@ final class TranscriptLibrary: ObservableObject {
     private let defaults: UserDefaults
     private let importedSessionsKey = "AudioCapture.importedTranscriptSessions"
     private static let starredIDsKey = "AudioCapture.starredTranscriptIDs"
+    private var contentCache: [URL: String] = [:]
 
     init(recordings: URL, defaults: UserDefaults = .standard) {
         self.recordings = recordings
@@ -84,6 +86,7 @@ final class TranscriptLibrary: ObservableObject {
     }
 
     func reload() {
+        contentCache.removeAll()
         do {
             var sessions: [URL] = []
             if FileManager.default.fileExists(atPath: recordings.path) {
@@ -118,10 +121,26 @@ final class TranscriptLibrary: ObservableObject {
     }
 
     func content(of entry: SavedTranscript) throws -> String {
+        if let cached = contentCache[entry.url] {
+            return cached
+        }
         guard entries.contains(where: { $0.id == entry.id }) else {
             throw CaptureError("This transcript is no longer in the library.")
         }
-        return try String(contentsOf: entry.url, encoding: .utf8)
+        let text = try String(contentsOf: entry.url, encoding: .utf8)
+        contentCache[entry.url] = text
+        return text
+    }
+
+    func matchesSearch(_ entry: SavedTranscript, query: String) -> Bool {
+        let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return true }
+        if entry.source.localizedCaseInsensitiveContains(trimmed) { return true }
+        if entry.preview.localizedCaseInsensitiveContains(trimmed) { return true }
+        if let fullText = try? content(of: entry), fullText.localizedCaseInsensitiveContains(trimmed) {
+            return true
+        }
+        return false
     }
 
     func copy(_ entry: SavedTranscript, to pasteboard: NSPasteboard = .general) {
@@ -135,6 +154,83 @@ final class TranscriptLibrary: ObservableObject {
             notice = "Transcript copied."
         } catch {
             problem = error.localizedDescription
+        }
+    }
+
+    func copyWithTimestamps(_ entry: SavedTranscript, to pasteboard: NSPasteboard = .general) {
+        do {
+            let text = try content(of: entry)
+            pasteboard.clearContents()
+            guard pasteboard.setString(text, forType: .string) else {
+                throw CaptureError("The clipboard could not be updated.")
+            }
+            problem = nil
+            notice = "Transcript copied with timestamps."
+        } catch {
+            problem = error.localizedDescription
+        }
+    }
+
+    func markdownContent(of entry: SavedTranscript) throws -> String {
+        let raw = try content(of: entry)
+        let formatter = DateFormatter()
+        formatter.dateStyle = .medium
+        formatter.timeStyle = .short
+        let dateStr = formatter.string(from: entry.date)
+        return """
+        # Transcript: \(entry.source)
+
+        - **Date:** \(dateStr)
+        - **Source:** \(entry.source)
+        - **Session:** \(entry.session.lastPathComponent)
+
+        ---
+
+        \(raw)
+        """
+    }
+
+    func exportPlainText(_ entry: SavedTranscript) {
+        do {
+            let text = Self.plainText(try content(of: entry))
+            let defaultName = "\(entry.session.lastPathComponent)-\(entry.url.deletingPathExtension().lastPathComponent).txt"
+            saveFile(suggestedName: defaultName, contentType: .plainText, contents: text)
+        } catch {
+            problem = "Could not prepare plain text export: \(error.localizedDescription)"
+        }
+    }
+
+    func exportMarkdown(_ entry: SavedTranscript) {
+        do {
+            let md = try markdownContent(of: entry)
+            let defaultName = "\(entry.session.lastPathComponent)-\(entry.url.deletingPathExtension().lastPathComponent).md"
+            let mdType = UTType(filenameExtension: "md") ?? .plainText
+            saveFile(suggestedName: defaultName, contentType: mdType, contents: md)
+        } catch {
+            problem = "Could not prepare Markdown export: \(error.localizedDescription)"
+        }
+    }
+
+    private func saveFile(suggestedName: String, contentType: UTType, contents: String) {
+        let panel = NSSavePanel()
+        panel.title = "Export Transcript"
+        panel.canCreateDirectories = true
+        panel.nameFieldStringValue = suggestedName
+        panel.allowedContentTypes = [contentType]
+        NSApp.activate()
+        panel.begin { [weak self] response in
+            Task { @MainActor [weak self] in
+                guard let self, response == .OK, let targetURL = panel.url else { return }
+                do {
+                    try contents.write(to: targetURL, atomically: true, encoding: .utf8)
+                    self.problem = nil
+                    self.notice = "Exported to \(targetURL.lastPathComponent)."
+                    log.info("Transcript exported to \(targetURL.path)")
+                } catch {
+                    self.problem = "Failed to export transcript: \(error.localizedDescription)"
+                    log.error("Failed to export transcript: \(error.localizedDescription)")
+                }
+            }
         }
     }
 
@@ -197,6 +293,7 @@ final class TranscriptLibrary: ObservableObject {
     }
 
     private func trashFile(_ entry: SavedTranscript) throws -> URL? {
+        contentCache.removeValue(forKey: entry.url)
         var trashed: NSURL?
         try FileManager.default.trashItem(at: entry.url, resultingItemURL: &trashed)
         return trashed as URL?

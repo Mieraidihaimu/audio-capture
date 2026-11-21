@@ -36,6 +36,7 @@ private final class CaptureAppDelegate: NSObject, NSApplicationDelegate {
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         recorder.installDictationShortcut()
+        recorder.installCaptureShortcut()
     }
 }
 
@@ -142,7 +143,7 @@ private struct CapturePanel: View {
 
                 HStack(spacing: 8) {
                     if recorder.canStart {
-                        primaryButton("Start Recording", symbol: "record.circle", action: recorder.start)
+                        primaryButton("Start Recording", symbol: "record.circle", shortcut: CaptureShortcut.symbols, action: recorder.start)
                     } else {
                         primaryButton("Set Up Recording", symbol: "sliders.horizontal.3", action: showSettings)
                     }
@@ -168,7 +169,7 @@ private struct CapturePanel: View {
                 primaryButton("Finish & Copy", symbol: "stop.fill", tint: .red, action: recorder.stop)
             } else {
                 levels
-                primaryButton("Stop Recording", symbol: "stop.fill", tint: .red, action: recorder.stop)
+                primaryButton("Stop Recording", symbol: "stop.fill", shortcut: CaptureShortcut.symbols, tint: .red, action: recorder.stop)
             }
         case .starting:
             progress(recorder.isDictating ? "Preparing microphone…" : "Starting recording…")
@@ -291,15 +292,29 @@ private struct CapturePanel: View {
     }
 
     private func primaryButton(
-        _ title: String, symbol: String, tint: Color = .accentColor, action: @escaping () -> Void
+        _ title: String,
+        symbol: String,
+        shortcut: String? = nil,
+        tint: Color = .accentColor,
+        action: @escaping () -> Void
     ) -> some View {
         Button(action: action) {
-            Label(title, systemImage: symbol)
-                .frame(maxWidth: .infinity)
+            HStack(spacing: 6) {
+                Label(title, systemImage: symbol)
+                if let shortcut {
+                    Text(shortcut)
+                        .font(.system(size: 10, weight: .semibold, design: .rounded))
+                        .padding(.horizontal, 4)
+                        .padding(.vertical, 1.5)
+                        .background(.white.opacity(0.22), in: RoundedRectangle(cornerRadius: 3.5))
+                }
+            }
+            .frame(maxWidth: .infinity)
         }
         .buttonStyle(.borderedProminent)
         .tint(tint)
         .controlSize(.large)
+        .help(shortcut != nil ? "\(title) (\(shortcut!))" : title)
     }
 
     private func progress(_ title: String) -> some View {

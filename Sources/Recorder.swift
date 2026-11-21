@@ -1,5 +1,6 @@
 import AppKit
 import CoreAudio
+import CoreGraphics
 import Foundation
 import os
 
@@ -42,10 +43,12 @@ final class Recorder: ObservableObject {
     @Published private(set) var isDictating = false
     @Published private(set) var dictationKey: DictationKey
     @Published private(set) var shortcutProblem: String?
+    @Published private(set) var captureShortcutProblem: String?
 
     private var monitor: Task<Void, Never>?
     private var transcription: Task<Void, Never>?
     private var dictationShortcut: DictationShortcut?
+    private var captureShortcut: CaptureShortcut?
     private var readSystem: (() -> TrackReading)?
     private var stopSystem: (() async -> String?)?
     private var mic: MicrophoneInput?
@@ -76,12 +79,42 @@ final class Recorder: ObservableObject {
     }
 
     func installDictationShortcut() {
+        installCaptureShortcut()
         // Try the saved choice first, then fall back for this launch if it is unavailable.
         let preferred = dictationKey
         if !registerDictationKey(preferred),
            let alternate = DictationKey.allCases.first(where: { $0 != preferred }),
            !registerDictationKey(alternate) {
             shortcutProblem = "No dictation shortcut is available. Choose another shortcut or retry."
+        }
+    }
+
+    func installCaptureShortcut() {
+        guard captureShortcut == nil else { return }
+        do {
+            captureShortcut = try CaptureShortcut { [weak self] in
+                self?.toggleRecording()
+            }
+            captureShortcutProblem = nil
+        } catch {
+            captureShortcutProblem = error.localizedDescription
+        }
+    }
+
+    func toggleRecording() {
+        switch phase {
+        case .ready:
+            if canStart {
+                start()
+            } else {
+                problem = "Select an application to record, or choose another capture source."
+            }
+        case .recording:
+            if !isDictating {
+                stop()
+            }
+        default:
+            break
         }
     }
 
@@ -293,6 +326,7 @@ final class Recorder: ObservableObject {
     func quit() {
         cancelMonitor.stop()
         dictationOverlay.hide()
+        captureShortcut = nil
         switch phase {
         case .ready:
             NSApp.terminate(nil)
@@ -402,13 +436,11 @@ final class Recorder: ObservableObject {
                     if speech.isEmpty {
                         status = "No speech detected."
                     } else {
-                        NSPasteboard.general.clearContents()
-                        if NSPasteboard.general.setString(speech, forType: .string) {
-                            status = "Dictation copied to clipboard."
-                            NSHapticFeedbackManager.defaultPerformer.perform(.alignment, performanceTime: .now)
-                        } else {
-                            transcriptionProblem = "Transcript saved. Could not copy it to the clipboard."
+                        if isDictating {
+                            dictationOverlay.hide()
+                            cancelMonitor.stop()
                         }
+                        await insertDictationText(speech)
                     }
                 } else {
                     NSHapticFeedbackManager.defaultPerformer.perform(.alignment, performanceTime: .now)
@@ -506,5 +538,106 @@ final class Recorder: ObservableObject {
             transcriptLibrary.busySession = nil
             transcriptLibrary.reload()
         }
+    }
+
+    private func insertDictationText(_ speech: String) async {
+        let pasteboard = NSPasteboard.general
+        let savedClipboard = snapshotClipboard()
+
+        pasteboard.clearContents()
+        guard pasteboard.setString(speech, forType: .string) else {
+            transcriptionProblem = "Transcript saved. Could not copy it to the clipboard."
+            return
+        }
+
+        status = "Dictation inserted."
+        NSHapticFeedbackManager.defaultPerformer.perform(.alignment, performanceTime: .now)
+
+        // Simulate ⌘V (Command-V) via CGEvent posted to .cghidEventTap to insert directly into active application
+        simulatePaste()
+
+        let expectedChangeCount = pasteboard.changeCount
+
+        // Delay before restoring original clipboard so the target app has time to read the pasteboard
+        try? await Task.sleep(for: .milliseconds(200))
+
+        // Restore original clipboard content if the user has not copied anything new in the meantime
+        if pasteboard.changeCount == expectedChangeCount {
+            restoreClipboard(savedClipboard)
+            log.info("Restored original clipboard contents")
+        }
+    }
+
+    private func simulatePaste() {
+        let keyCode = CGKeyCode(0x09) // kVK_ANSI_V
+        guard let keyDown = CGEvent(keyboardEventSource: nil, virtualKey: keyCode, keyDown: true),
+          let keyUp = CGEvent(keyboardEventSource: nil, virtualKey: keyCode, keyDown: false) else {
+            log.error("Failed to create CGEvent for Command-V paste")
+            return
+        }
+        keyDown.flags = .maskCommand
+        keyUp.flags = .maskCommand
+        keyDown.post(tap: .cghidEventTap)
+        keyUp.post(tap: .cghidEventTap)
+        log.info("Simulated ⌘V CGEvent posted to cghidEventTap")
+    }
+
+    private func snapshotClipboard() -> [SavedClipboardItem] {
+        let pasteboard = NSPasteboard.general
+        if let items = pasteboard.pasteboardItems, !items.isEmpty {
+            return items.map { SavedClipboardItem(item: $0) }
+        } else if let string = pasteboard.string(forType: .string), !string.isEmpty {
+            return [SavedClipboardItem(string: string)]
+        }
+        return []
+    }
+
+    private func restoreClipboard(_ savedItems: [SavedClipboardItem]) {
+        let pasteboard = NSPasteboard.general
+        pasteboard.clearContents()
+        if !savedItems.isEmpty {
+            let pbItems = savedItems.map { $0.toPasteboardItem() }
+            pasteboard.writeObjects(pbItems)
+        }
+    }
+}
+
+private struct SavedClipboardItem {
+    let entries: [(NSPasteboard.PasteboardType, Data)]
+    let stringFallback: String?
+
+    init(item: NSPasteboardItem) {
+        var dict: [(NSPasteboard.PasteboardType, Data)] = []
+        for type in item.types {
+            if let data = item.data(forType: type) {
+                dict.append((type, data))
+            } else if type == .string, let str = item.string(forType: .string), let data = str.data(using: .utf8) {
+                dict.append((type, data))
+            } else if let plist = item.propertyList(forType: type),
+                      let data = try? PropertyListSerialization.data(fromPropertyList: plist, format: .xml, options: 0) {
+                dict.append((type, data))
+            }
+        }
+        self.entries = dict
+        self.stringFallback = item.string(forType: .string)
+    }
+
+    init(string: String) {
+        self.entries = string.data(using: .utf8).map { [(.string, $0)] } ?? []
+        self.stringFallback = string
+    }
+
+    func toPasteboardItem() -> NSPasteboardItem {
+        let pbItem = NSPasteboardItem()
+        var added = false
+        for (type, data) in entries {
+            if pbItem.setData(data, forType: type) {
+                added = true
+            }
+        }
+        if !added, let stringFallback {
+            pbItem.setString(stringFallback, forType: .string)
+        }
+        return pbItem
     }
 }

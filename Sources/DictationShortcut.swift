@@ -212,3 +212,77 @@ final class DictationCancelMonitor {
         stop()
     }
 }
+
+@MainActor
+final class CaptureShortcut {
+    static let symbols = "⌥⇧R"
+    static let name = "Option–Shift–R"
+
+    private let identifier = EventHotKeyID(signature: 0x41436170, id: 0x524543) // 'ACap', 'REC'
+    private let onToggle: @MainActor () -> Void
+    private var handler: EventHandlerRef?
+    private var hotKey: EventHotKeyRef?
+
+    init(onToggle: @escaping @MainActor () -> Void) throws {
+        log.info("Registering capture shortcut: \(Self.name)")
+        self.onToggle = onToggle
+        let target = GetEventDispatcherTarget()
+        var eventType = EventTypeSpec(eventClass: OSType(kEventClassKeyboard), eventKind: UInt32(kEventHotKeyPressed))
+        let handlerStatus = InstallEventHandler(
+            target,
+            { _, event, context in
+                guard let event, let context else { return OSStatus(eventNotHandledErr) }
+                return MainActor.assumeIsolated {
+                    let shortcut = Unmanaged<CaptureShortcut>.fromOpaque(context).takeUnretainedValue()
+                    return shortcut.handle(event)
+                }
+            },
+            1, &eventType,
+            Unmanaged.passUnretained(self).toOpaque(), &handler
+        )
+        guard handlerStatus == noErr else {
+            log.error("Failed to install event handler for CaptureShortcut: macOS \(handlerStatus)")
+            throw CaptureError("Could not set up recording shortcut (macOS \(handlerStatus)).")
+        }
+
+        let modifiers = UInt32(optionKey | shiftKey)
+        let keyStatus = RegisterEventHotKey(
+            UInt32(kVK_ANSI_R), modifiers, identifier, target,
+            OptionBits(kEventHotKeyExclusive), &hotKey
+        )
+        guard keyStatus == noErr else {
+            if let handler { RemoveEventHandler(handler) }
+            handler = nil
+            if keyStatus == eventHotKeyExistsErr {
+                log.error("Capture shortcut \(Self.symbols) is already in use")
+                throw CaptureError("\(Self.symbols) is already in use.")
+            }
+            log.error("Failed to register hot key \(Self.symbols): macOS \(keyStatus)")
+            throw CaptureError("\(Self.symbols) could not be registered (macOS \(keyStatus)).")
+        }
+        log.info("CaptureShortcut (\(Self.symbols)) registered successfully")
+    }
+
+    private func handle(_ event: EventRef) -> OSStatus {
+        var eventIdentifier = EventHotKeyID()
+        let status = GetEventParameter(
+            event, EventParamName(kEventParamDirectObject), EventParamType(typeEventHotKeyID),
+            nil, MemoryLayout<EventHotKeyID>.size, nil, &eventIdentifier
+        )
+        guard status == noErr,
+              eventIdentifier.signature == identifier.signature,
+              eventIdentifier.id == identifier.id else {
+            return OSStatus(eventNotHandledErr)
+        }
+
+        onToggle()
+        return noErr
+    }
+
+    isolated deinit {
+        log.info("Unregistering capture shortcut")
+        if let hotKey { UnregisterEventHotKey(hotKey) }
+        if let handler { RemoveEventHandler(handler) }
+    }
+}
+

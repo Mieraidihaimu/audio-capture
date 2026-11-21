@@ -178,9 +178,13 @@ final class Recorder: ObservableObject {
         shortcutHeld = false
         cancelMonitor.stop()
         dictationOverlay.hide()
+        postVoiceOverAnnouncement("Dictation canceled")
 
         if phase == .transcribing {
-            cancelTranscription()
+            if let transcription, !transcription.isCancelled {
+                transcription.cancel()
+                transcriptionStage = "Canceling transcription…"
+            }
             status = "Dictation canceled."
             return
         }
@@ -300,7 +304,12 @@ final class Recorder: ObservableObject {
 
                 phase = .recording
                 log.info("Recording started")
-                if dictation { dictationOverlay.update(level: 0, isStarting: false) }
+                if dictation {
+                    dictationOverlay.update(level: 0, isStarting: false)
+                    postVoiceOverAnnouncement("Dictation listening")
+                } else {
+                    postVoiceOverAnnouncement("Audio recording started")
+                }
                 startMonitor()
             } catch {
                 log.error("Start failed: \(error.localizedDescription)")
@@ -316,6 +325,7 @@ final class Recorder: ObservableObject {
         let dictation = isDictating
         if dictation {
             dictationOverlay.showTranscribing()
+            postVoiceOverAnnouncement("Transcribing dictation")
         } else {
             dictationOverlay.hide()
         }
@@ -380,12 +390,12 @@ final class Recorder: ObservableObject {
 
     func cancelTranscription() {
         guard let transcription, !transcription.isCancelled else { return }
+        if isDictating {
+            cancelDictation()
+            return
+        }
         transcription.cancel()
         transcriptionStage = "Canceling transcription…"
-        if isDictating {
-            dictationOverlay.hide()
-            cancelMonitor.stop()
-        }
     }
 
     private func transcribe(session: URL, copyToClipboard: Bool = false) {
@@ -514,6 +524,9 @@ final class Recorder: ObservableObject {
                     savedSession = folder
                     lastSession = folder
                     status = errors.isEmpty ? "Recording saved." : "Audio captured before the error was kept."
+                    if errors.isEmpty && !isDictating {
+                        postVoiceOverAnnouncement("Audio recording saved")
+                    }
                 }
             } catch {
                 errors.append(error.localizedDescription)
@@ -554,6 +567,7 @@ final class Recorder: ObservableObject {
 
         status = "Dictation inserted."
         NSHapticFeedbackManager.defaultPerformer.perform(.alignment, performanceTime: .now)
+        postVoiceOverAnnouncement("Dictation inserted")
 
         // Simulate ⌘V (Command-V) via CGEvent posted to .cghidEventTap to insert directly into active application
         simulatePaste()
@@ -601,6 +615,18 @@ final class Recorder: ObservableObject {
             let pbItems = savedItems.map { $0.toPasteboardItem() }
             pasteboard.writeObjects(pbItems)
         }
+    }
+
+    private func postVoiceOverAnnouncement(_ text: String) {
+        guard let app = NSApp else { return }
+        NSAccessibility.post(
+            element: app,
+            notification: .announcementRequested,
+            userInfo: [
+                NSAccessibility.NotificationUserInfoKey.announcement: text,
+                NSAccessibility.NotificationUserInfoKey.priority: NSAccessibilityPriorityLevel.high.rawValue
+            ]
+        )
     }
 }
 

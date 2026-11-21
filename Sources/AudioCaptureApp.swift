@@ -26,6 +26,30 @@ struct AudioCaptureApp: App {
         }
         .defaultSize(width: 860, height: 560)
         .defaultLaunchBehavior(.suppressed)
+
+        Window("Audio Capture Setup", id: "onboarding") {
+            OnboardingView()
+        }
+        .defaultSize(width: 520, height: 580)
+        .windowResizability(.contentSize)
+        .defaultLaunchBehavior(UserDefaults.standard.bool(forKey: "hasSeenOnboarding") ? .suppressed : .presented)
+        .commands {
+            AppHelpCommands()
+        }
+    }
+}
+
+private struct AppHelpCommands: Commands {
+    @Environment(\.openWindow) private var openWindow
+
+    var body: some Commands {
+        CommandGroup(replacing: .help) {
+            Button("Open Setup Guide…") {
+                openWindow(id: "onboarding")
+                NSApp.activate()
+            }
+            .keyboardShortcut("?", modifiers: .command)
+        }
     }
 }
 
@@ -37,6 +61,9 @@ private final class CaptureAppDelegate: NSObject, NSApplicationDelegate {
     func applicationDidFinishLaunching(_ notification: Notification) {
         recorder.installDictationShortcut()
         recorder.installCaptureShortcut()
+        if !UserDefaults.standard.bool(forKey: "hasSeenOnboarding") {
+            NSApp.activate(ignoringOtherApps: true)
+        }
     }
 }
 
@@ -96,6 +123,7 @@ private struct CapturePanel: View {
     @Binding var selectedTranscript: SavedTranscript.ID?
     @Binding var transcriptFilter: TranscriptFilter
     @Environment(\.openSettings) private var openSettings
+    @Environment(\.openWindow) private var openWindow
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
@@ -109,6 +137,9 @@ private struct CapturePanel: View {
         .frame(width: 328)
         .onAppear {
             recorder.refreshApps()
+            if !UserDefaults.standard.bool(forKey: "hasSeenOnboarding") {
+                openSetupGuide()
+            }
         }
     }
 
@@ -145,7 +176,7 @@ private struct CapturePanel: View {
                     if recorder.canStart {
                         primaryButton("Start Recording", symbol: "record.circle", shortcut: CaptureShortcut.symbols, action: recorder.start)
                     } else {
-                        primaryButton("Set Up Recording", symbol: "sliders.horizontal.3", action: showSettings)
+                        primaryButton("Set Up Recording", symbol: "sliders.horizontal.3", action: openSetupGuide)
                     }
                     Button("Dictate", systemImage: "mic", action: recorder.toggleDictation)
                         .buttonStyle(.bordered)
@@ -236,6 +267,10 @@ private struct CapturePanel: View {
 
             Divider()
 
+            Button("Setup Guide…", systemImage: "questionmark.circle") {
+                openSetupGuide()
+            }
+
             Button("Audio Settings…", systemImage: "gearshape") {
                 showSettings()
             }
@@ -289,6 +324,11 @@ private struct CapturePanel: View {
     private func showSettings() {
         NSApp.activate()
         openSettings()
+    }
+
+    private func openSetupGuide() {
+        openWindow(id: "onboarding")
+        NSApp.activate()
     }
 
     private func primaryButton(

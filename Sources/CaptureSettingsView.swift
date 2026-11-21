@@ -4,6 +4,7 @@ import SwiftUI
 struct CaptureSettingsView: View {
     @ObservedObject var recorder: Recorder
     @ObservedObject var updater: UpdaterService
+    @Environment(\.openWindow) private var openWindow
 
     var body: some View {
         Form {
@@ -85,6 +86,21 @@ struct CaptureSettingsView: View {
                 } label: {
                     HStack {
                         Label("Accessibility", systemImage: "hand.raised")
+                        Spacer()
+                        Image(systemName: "arrow.up.forward.app")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    }
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+
+                Button {
+                    openWindow(id: "onboarding")
+                    NSApp.activate()
+                } label: {
+                    HStack {
+                        Label("Open Setup Guide…", systemImage: "questionmark.circle")
                         Spacer()
                         Image(systemName: "arrow.up.forward.app")
                             .font(.caption)

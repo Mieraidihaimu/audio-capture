@@ -132,6 +132,30 @@ final class TranscriptLibrary: ObservableObject {
         return text
     }
 
+    func save(_ entry: SavedTranscript, content: String) throws {
+        guard entries.contains(where: { $0.id == entry.id }) else {
+            throw CaptureError("This transcript is no longer in the library.")
+        }
+        try content.write(to: entry.url, atomically: true, encoding: .utf8)
+        contentCache[entry.url] = content
+
+        let modDate = (try? entry.url.resourceValues(forKeys: [.contentModificationDateKey]))?.contentModificationDate ?? Date()
+        if let idx = entries.firstIndex(where: { $0.id == entry.id }) {
+            entries[idx] = SavedTranscript(
+                url: entry.url,
+                date: modDate,
+                source: entry.source,
+                preview: preview(of: entry.url)
+            )
+        }
+        entries.sort {
+            $0.date == $1.date ? $0.id < $1.id : $0.date > $1.date
+        }
+        problem = nil
+        notice = "Transcript saved."
+        log.info("Saved transcript to \(entry.url.path)")
+    }
+
     func matchesSearch(_ entry: SavedTranscript, query: String) -> Bool {
         let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return true }
@@ -305,7 +329,7 @@ final class TranscriptLibrary: ObservableObject {
 
     static func plainText(_ text: String) -> String {
         text.replacingOccurrences(
-            of: #"(?m)^\[\d{2,}:\d{2}:\d{2}\][ \t]*"#, with: "", options: .regularExpression
+            of: #"(?m)^\[(?:\d+:)?\d{2}:\d{2}(?:[.,]\d+)?\][ \t]*"#, with: "", options: .regularExpression
         ).trimmingCharacters(in: .whitespacesAndNewlines)
     }
 

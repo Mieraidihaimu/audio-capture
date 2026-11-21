@@ -193,29 +193,148 @@ struct TranscriptStarButton: View {
     }
 }
 
+struct TranscriptSegment: Identifiable, Equatable, Sendable {
+    let id: Int
+    let time: TimeInterval?
+    let timestampLabel: String?
+    let text: String
+}
+
+enum TranscriptParser: Sendable {
+    private static let regex: NSRegularExpression = {
+        try! NSRegularExpression(
+            pattern: #"^\[(?:(?:(\d+):)?(\d{1,2}):(\d{2}(?:[.,]\d+)?))\][ \t]*(.*)$"#
+        )
+    }()
+
+    static func parse(text: String) -> [TranscriptSegment] {
+        let lines = text.components(separatedBy: .newlines)
+        var segments: [TranscriptSegment] = []
+        var nextID = 0
+
+        for line in lines {
+            let trimmed = line.trimmingCharacters(in: .whitespaces)
+            guard !trimmed.isEmpty else { continue }
+
+            let nsString = trimmed as NSString
+            let range = NSRange(location: 0, length: nsString.length)
+            if let match = regex.firstMatch(in: trimmed, options: [], range: range) {
+                let hoursStr = match.range(at: 1).location != NSNotFound ? nsString.substring(with: match.range(at: 1)) : nil
+                let minutesStr = nsString.substring(with: match.range(at: 2))
+                let secondsStr = nsString.substring(with: match.range(at: 3)).replacingOccurrences(of: ",", with: ".")
+                let speechText = nsString.substring(with: match.range(at: 4))
+
+                let hours = Double(hoursStr ?? "0") ?? 0
+                let minutes = Double(minutesStr) ?? 0
+                let seconds = Double(secondsStr) ?? 0
+                let totalSeconds = hours * 3600 + minutes * 60 + seconds
+
+                let label: String
+                if let closingBracket = trimmed.firstIndex(of: "]") {
+                    let start = trimmed.index(after: trimmed.startIndex)
+                    label = String(trimmed[start..<closingBracket])
+                } else {
+                    label = String(format: "%02d:%02d", Int(minutes), Int(seconds))
+                }
+
+                segments.append(TranscriptSegment(
+                    id: nextID,
+                    time: totalSeconds,
+                    timestampLabel: label,
+                    text: speechText
+                ))
+            } else {
+                segments.append(TranscriptSegment(
+                    id: nextID,
+                    time: nil,
+                    timestampLabel: nil,
+                    text: trimmed
+                ))
+            }
+            nextID += 1
+        }
+        return segments
+    }
+}
+
+enum DetailViewMode: String, CaseIterable {
+    case interactive = "Interactive Segments"
+    case edit = "Edit Text"
+}
+
 private struct TranscriptDetail: View {
     let entry: SavedTranscript
     @ObservedObject var library: TranscriptLibrary
+
+    @State private var viewMode: DetailViewMode = .interactive
     @State private var content = ""
+    @State private var editedContent = ""
+    @State private var segments: [TranscriptSegment] = []
+    @State private var isSaving = false
+    @State private var saveErrorMessage: String?
+    @State private var showUnsavedAlert = false
     @StateObject private var playerModel = AudioPlayerModel()
 
     var body: some View {
         VStack(spacing: 0) {
-            ScrollView {
-                VStack(alignment: .leading, spacing: 16) {
-                    VStack(alignment: .leading, spacing: 5) {
-                        Text(entry.source).font(.title2.weight(.semibold))
-                        Text(entry.date, format: .dateTime.year().month(.wide).day().hour().minute())
-                            .font(.subheadline).foregroundStyle(.secondary)
-                    }
-                    Divider()
-                    Text(content)
-                        .font(.body).lineSpacing(6)
-                        .textSelection(.enabled)
-                        .frame(maxWidth: .infinity, alignment: .leading)
+            HStack(alignment: .top) {
+                VStack(alignment: .leading, spacing: 4) {
+                    Text(entry.source).font(.title2.weight(.semibold))
+                    Text(entry.date, format: .dateTime.year().month(.wide).day().hour().minute())
+                        .font(.subheadline).foregroundStyle(.secondary)
                 }
-                .padding(24)
-                .frame(maxWidth: .infinity, alignment: .leading)
+
+                Spacer()
+
+                Picker("View Mode", selection: Binding(
+                    get: { viewMode },
+                    set: { newMode in
+                        if viewMode == .edit && newMode == .interactive && editedContent != content {
+                            showUnsavedAlert = true
+                        } else {
+                            if newMode == .edit {
+                                editedContent = content
+                            }
+                            viewMode = newMode
+                        }
+                    }
+                )) {
+                    ForEach(DetailViewMode.allCases, id: \.self) { mode in
+                        Text(mode.rawValue).tag(mode)
+                    }
+                }
+                .pickerStyle(.segmented)
+                .controlSize(.small)
+                .fixedSize()
+            }
+            .padding(.horizontal, 24)
+            .padding(.top, 20)
+            .padding(.bottom, 12)
+
+            Divider()
+
+            switch viewMode {
+            case .interactive:
+                InteractiveSegmentsView(
+                    segments: segments,
+                    fallbackContent: content,
+                    playerModel: playerModel
+                )
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+
+            case .edit:
+                TranscriptEditView(
+                    content: content,
+                    editedContent: $editedContent,
+                    isSaving: isSaving,
+                    errorMessage: saveErrorMessage,
+                    onRevert: {
+                        editedContent = content
+                        saveErrorMessage = nil
+                    },
+                    onSave: saveChanges
+                )
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
             }
 
             if !playerModel.availableTracks.isEmpty {
@@ -224,15 +343,241 @@ private struct TranscriptDetail: View {
             }
         }
         .task(id: entry) {
-            do {
-                content = try library.content(of: entry)
-            } catch {
-                content = "Could not open this transcript. \(error.localizedDescription)"
-            }
+            loadContent()
             playerModel.loadAudio(for: entry)
+        }
+        .onChange(of: entry.id) { _, _ in
+            viewMode = .interactive
+            saveErrorMessage = nil
         }
         .onDisappear {
             playerModel.stop()
+        }
+        .alert("Unsaved Changes", isPresented: $showUnsavedAlert) {
+            Button("Save and Switch") {
+                saveChanges()
+                viewMode = .interactive
+            }
+            Button("Discard Changes", role: .destructive) {
+                editedContent = content
+                saveErrorMessage = nil
+                viewMode = .interactive
+            }
+            Button("Cancel", role: .cancel) {
+                viewMode = .edit
+            }
+        } message: {
+            Text("You have unsaved edits in the transcript. What would you like to do?")
+        }
+    }
+
+    private func loadContent() {
+        do {
+            let loaded = try library.content(of: entry)
+            content = loaded
+            editedContent = loaded
+            segments = TranscriptParser.parse(text: loaded)
+            saveErrorMessage = nil
+        } catch {
+            content = "Could not open this transcript. \(error.localizedDescription)"
+            editedContent = content
+            segments = []
+            saveErrorMessage = error.localizedDescription
+        }
+    }
+
+    private func saveChanges() {
+        isSaving = true
+        saveErrorMessage = nil
+        do {
+            try library.save(entry, content: editedContent)
+            content = editedContent
+            segments = TranscriptParser.parse(text: editedContent)
+            isSaving = false
+        } catch {
+            saveErrorMessage = error.localizedDescription
+            isSaving = false
+        }
+    }
+}
+
+private struct InteractiveSegmentsView: View {
+    let segments: [TranscriptSegment]
+    let fallbackContent: String
+    @ObservedObject var playerModel: AudioPlayerModel
+
+    var body: some View {
+        if segments.isEmpty {
+            ScrollView {
+                Text(fallbackContent)
+                    .font(.body).lineSpacing(6)
+                    .textSelection(.enabled)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(24)
+            }
+        } else {
+            ScrollViewReader { proxy in
+                ScrollView {
+                    LazyVStack(alignment: .leading, spacing: 6) {
+                        ForEach(segments) { segment in
+                            TranscriptSegmentRow(
+                                segment: segment,
+                                isActive: isSegmentActive(segment),
+                                playerModel: playerModel
+                            )
+                            .id(segment.id)
+                        }
+                    }
+                    .padding(24)
+                }
+                .onChange(of: activeSegmentID) { _, newID in
+                    if let newID, playerModel.isPlaying {
+                        withAnimation(.easeInOut(duration: 0.25)) {
+                            proxy.scrollTo(newID, anchor: .center)
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    private var activeSegmentID: Int? {
+        guard !playerModel.availableTracks.isEmpty else { return nil }
+        guard playerModel.isPlaying || playerModel.currentTime > 0 else { return nil }
+        let timed = segments.filter { $0.time != nil }
+        guard let first = timed.first, let firstTime = first.time, playerModel.currentTime >= firstTime else {
+            return nil
+        }
+        return timed.last(where: { ($0.time ?? 0) <= playerModel.currentTime })?.id
+    }
+
+    private func isSegmentActive(_ segment: TranscriptSegment) -> Bool {
+        activeSegmentID == segment.id
+    }
+}
+
+private struct TranscriptSegmentRow: View {
+    let segment: TranscriptSegment
+    let isActive: Bool
+    @ObservedObject var playerModel: AudioPlayerModel
+
+    var body: some View {
+        HStack(alignment: .top, spacing: 10) {
+            if let label = segment.timestampLabel, let time = segment.time {
+                Button {
+                    playerModel.seek(to: time)
+                    playerModel.play()
+                } label: {
+                    HStack(spacing: 4) {
+                        Image(systemName: isActive ? "speaker.wave.2.fill" : "play.fill")
+                            .font(.system(size: 8, weight: .bold))
+                        Text(label)
+                            .font(.caption.monospacedDigit().weight(.semibold))
+                    }
+                    .padding(.horizontal, 8)
+                    .padding(.vertical, 4)
+                    .background(
+                        Capsule()
+                            .fill(isActive ? Color.accentColor : Color.secondary.opacity(0.12))
+                    )
+                    .foregroundStyle(isActive ? Color.white : Color.secondary)
+                }
+                .buttonStyle(.plain)
+                .disabled(playerModel.availableTracks.isEmpty)
+                .help(playerModel.availableTracks.isEmpty ? "No audio recording available" : "Play from \(label)")
+            }
+
+            Text(segment.text)
+                .font(.body)
+                .lineSpacing(5)
+                .foregroundStyle(isActive ? Color.primary : Color.primary.opacity(0.9))
+                .fontWeight(isActive ? .medium : .regular)
+                .textSelection(.enabled)
+                .frame(maxWidth: .infinity, alignment: .leading)
+        }
+        .padding(.horizontal, 10)
+        .padding(.vertical, 6)
+        .background(
+            RoundedRectangle(cornerRadius: 8, style: .continuous)
+                .fill(isActive ? Color.accentColor.opacity(0.12) : Color.clear)
+        )
+        .overlay(
+            RoundedRectangle(cornerRadius: 8, style: .continuous)
+                .strokeBorder(isActive ? Color.accentColor.opacity(0.28) : Color.clear, lineWidth: 1)
+        )
+        .animation(.easeInOut(duration: 0.2), value: isActive)
+    }
+}
+
+private struct TranscriptEditView: View {
+    let content: String
+    @Binding var editedContent: String
+    let isSaving: Bool
+    let errorMessage: String?
+    let onRevert: () -> Void
+    let onSave: () -> Void
+
+    var body: some View {
+        VStack(spacing: 0) {
+            HStack(spacing: 12) {
+                if editedContent != content {
+                    HStack(spacing: 5) {
+                        Circle()
+                            .fill(Color.orange)
+                            .frame(width: 7, height: 7)
+                        Text("Unsaved changes")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    }
+                } else {
+                    HStack(spacing: 5) {
+                        Image(systemName: "checkmark.circle.fill")
+                            .foregroundStyle(.green)
+                            .font(.caption)
+                        Text("All changes saved")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    }
+                }
+
+                if let errorMessage {
+                    Text(errorMessage)
+                        .font(.caption)
+                        .foregroundStyle(.red)
+                        .lineLimit(1)
+                }
+
+                Spacer()
+
+                if editedContent != content {
+                    Button("Revert", action: onRevert)
+                        .controlSize(.small)
+                }
+
+                Button {
+                    onSave()
+                } label: {
+                    HStack(spacing: 4) {
+                        Image(systemName: "square.and.arrow.down")
+                        Text("Save Changes")
+                    }
+                }
+                .buttonStyle(.borderedProminent)
+                .controlSize(.small)
+                .keyboardShortcut("s", modifiers: .command)
+                .disabled(editedContent == content || isSaving)
+            }
+            .padding(.horizontal, 24)
+            .padding(.vertical, 8)
+            .background(Color(nsColor: .controlBackgroundColor).opacity(0.6))
+
+            Divider()
+
+            TextEditor(text: $editedContent)
+                .font(.system(.body, design: .monospaced))
+                .lineSpacing(4)
+                .padding(16)
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
     }
 }
@@ -443,6 +788,11 @@ final class AudioPlayerModel: NSObject, ObservableObject, AVAudioPlayerDelegate 
         let clamped = max(0, min(time, player.duration))
         player.currentTime = clamped
         currentTime = clamped
+    }
+
+    func seekAndPlay(to time: TimeInterval) {
+        seek(to: time)
+        play()
     }
 
     func skip(seconds: TimeInterval) {

@@ -31,7 +31,7 @@ struct AudioCaptureApp: App {
 
 @MainActor
 private final class CaptureAppDelegate: NSObject, NSApplicationDelegate {
-    let recorder = Recorder()
+    let recorder = Recorder.shared
     let updater = UpdaterService()
 
     func applicationDidFinishLaunching(_ notification: Notification) {

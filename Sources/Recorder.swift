@@ -15,6 +15,8 @@ enum CaptureSource: String, CaseIterable, Identifiable {
 
 @MainActor
 final class Recorder: ObservableObject {
+    static let shared = Recorder()
+
     enum Phase { case ready, starting, recording, stopping, choosingSession, transcribing }
 
     @Published var source: CaptureSource {

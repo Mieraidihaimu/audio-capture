@@ -1,3 +1,4 @@
+import AppKit
 import Carbon
 import os
 
@@ -116,5 +117,98 @@ final class DictationShortcut {
         log.info("Unregistering dictation shortcut: \(self.key.name)")
         if let hotKey { UnregisterEventHotKey(hotKey) }
         if let handler { RemoveEventHandler(handler) }
+    }
+}
+
+@MainActor
+final class DictationCancelMonitor {
+    private var handler: EventHandlerRef?
+    private var hotKey: EventHotKeyRef?
+    private var localMonitor: Any?
+    private var onCancel: (@MainActor () -> Void)?
+    private let identifier = EventHotKeyID(signature: 0x41436170, id: 0x455343)
+
+    func start(onCancel: @escaping @MainActor () -> Void) {
+        stop()
+        self.onCancel = onCancel
+
+        let target = GetEventDispatcherTarget()
+        var eventType = EventTypeSpec(eventClass: OSType(kEventClassKeyboard), eventKind: UInt32(kEventHotKeyPressed))
+        let handlerStatus = InstallEventHandler(
+            target,
+            { _, event, context in
+                guard let event, let context else { return OSStatus(eventNotHandledErr) }
+                return MainActor.assumeIsolated {
+                    let monitor = Unmanaged<DictationCancelMonitor>.fromOpaque(context).takeUnretainedValue()
+                    return monitor.handle(event)
+                }
+            },
+            1, &eventType,
+            Unmanaged.passUnretained(self).toOpaque(), &handler
+        )
+
+        if handlerStatus == noErr {
+            let keyStatus = RegisterEventHotKey(
+                UInt32(kVK_Escape), 0, identifier, target,
+                OptionBits(kEventHotKeyExclusive), &hotKey
+            )
+            if keyStatus != noErr {
+                log.error("Failed to register Escape hotkey: \(keyStatus)")
+            }
+        } else {
+            log.error("Failed to install Escape event handler: \(handlerStatus)")
+        }
+
+        localMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
+            if event.keyCode == UInt16(kVK_Escape) {
+                self?.triggerCancel()
+                return nil
+            }
+            return event
+        }
+    }
+
+    func stop() {
+        if let hotKey {
+            UnregisterEventHotKey(hotKey)
+            self.hotKey = nil
+        }
+        if let handler {
+            RemoveEventHandler(handler)
+            self.handler = nil
+        }
+        if let localMonitor {
+            NSEvent.removeMonitor(localMonitor)
+            self.localMonitor = nil
+        }
+        onCancel = nil
+    }
+
+    private func triggerCancel() {
+        let callback = onCancel
+        stop()
+        callback?()
+    }
+
+    private func handle(_ event: EventRef) -> OSStatus {
+        var eventIdentifier = EventHotKeyID()
+        let status = GetEventParameter(
+            event, EventParamName(kEventParamDirectObject), EventParamType(typeEventHotKeyID),
+            nil, MemoryLayout<EventHotKeyID>.size, nil, &eventIdentifier
+        )
+        guard status == noErr,
+              eventIdentifier.signature == identifier.signature,
+              eventIdentifier.id == identifier.id else {
+            return OSStatus(eventNotHandledErr)
+        }
+
+        DispatchQueue.main.async { [weak self] in
+            self?.triggerCancel()
+        }
+        return noErr
+    }
+
+    isolated deinit {
+        stop()
     }
 }

@@ -1,3 +1,4 @@
+import AppKit
 import SwiftUI
 
 struct CaptureSettingsView: View {
@@ -43,8 +44,59 @@ struct CaptureSettingsView: View {
                     if recorder.activeDictationKey == nil {
                         Button("Retry Shortcut", action: recorder.installDictationShortcut)
                             .disabled(recorder.phase != .ready)
+                        Button("Open Accessibility Settings") {
+                            openPrivacySetting("x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility")
+                        }
                     }
                 }
+            }
+
+            Section {
+                Button {
+                    openPrivacySetting("x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture")
+                } label: {
+                    HStack {
+                        Label("Screen & System Audio", systemImage: "display")
+                        Spacer()
+                        Image(systemName: "arrow.up.forward.app")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    }
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+
+                Button {
+                    openPrivacySetting("x-apple.systempreferences:com.apple.preference.security?Privacy_Microphone")
+                } label: {
+                    HStack {
+                        Label("Microphone", systemImage: "mic")
+                        Spacer()
+                        Image(systemName: "arrow.up.forward.app")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    }
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+
+                Button {
+                    openPrivacySetting("x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility")
+                } label: {
+                    HStack {
+                        Label("Accessibility", systemImage: "hand.raised")
+                        Spacer()
+                        Image(systemName: "arrow.up.forward.app")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    }
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+            } header: {
+                Text("System Permissions")
+            } footer: {
+                Text("Open macOS System Settings to manage permissions required for recording and dictation shortcuts.")
             }
 
             Section("Updates") {
@@ -72,7 +124,7 @@ struct CaptureSettingsView: View {
         }
         .formStyle(.grouped)
         .toggleStyle(.switch)
-        .frame(width: 460, height: 520)
+        .frame(width: 460, height: 580)
         .onChange(of: recorder.source, initial: true) { _, source in
             if source == .application { recorder.refreshApps() }
         }
@@ -108,5 +160,10 @@ struct CaptureSettingsView: View {
         case .screenKit:
             return "Record playback using ScreenCaptureKit. Requires screen recording access."
         }
+    }
+
+    private func openPrivacySetting(_ urlString: String) {
+        guard let url = URL(string: urlString) else { return }
+        NSWorkspace.shared.open(url)
     }
 }

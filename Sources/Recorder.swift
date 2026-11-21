@@ -60,6 +60,7 @@ final class Recorder: ObservableObject {
     private let transcriber = SessionTranscriber()
     let transcriptLibrary = TranscriptLibrary(recordings: recordingsFolder)
     private let dictationOverlay = DictationOverlayController()
+    private let cancelMonitor = DictationCancelMonitor()
     private var shortcutHeld = false
 
     var canStart: Bool { phase == .ready && (source != .application || selectedApp != nil) }
@@ -112,24 +113,72 @@ final class Recorder: ObservableObject {
     private func beginShortcutDictation(_ key: DictationKey) {
         guard phase == .ready else { return }
         shortcutHeld = true
+        NSHapticFeedbackManager.defaultPerformer.perform(.alignment, performanceTime: .now)
         start(dictation: true, shortcut: key)
     }
 
     private func endShortcutDictation() {
         guard shortcutHeld else { return }
         shortcutHeld = false
-        dictationOverlay.hide()
         if phase == .recording, isDictating { stop() }
     }
 
     func toggleDictation() {
         switch phase {
         case .ready:
+            NSHapticFeedbackManager.defaultPerformer.perform(.alignment, performanceTime: .now)
             start(dictation: true)
         case .recording where isDictating:
             stop()
+        case .transcribing where isDictating:
+            cancelDictation()
         default:
             break
+        }
+    }
+
+    func cancelDictation() {
+        guard isDictating || phase == .transcribing else { return }
+        log.info("Canceling dictation")
+        shortcutHeld = false
+        cancelMonitor.stop()
+        dictationOverlay.hide()
+
+        if phase == .transcribing {
+            cancelTranscription()
+            status = "Dictation canceled."
+            return
+        }
+
+        if phase == .recording {
+            isDictating = false
+            phase = .stopping
+            let sessionFolder = folder
+            self.folder = nil
+            Task {
+                monitor?.cancel()
+                monitor = nil
+                _ = mic?.stop()
+                mic = nil
+                readSystem = nil
+                stopSystem = nil
+                if let sessionFolder {
+                    try? FileManager.default.removeItem(at: sessionFolder)
+                }
+                phase = .ready
+                status = "Dictation canceled."
+                problem = nil
+                transcriptLibrary.busySession = nil
+                transcriptLibrary.reload()
+            }
+            return
+        }
+
+        if phase == .starting {
+            isDictating = false
+            phase = .ready
+            status = "Dictation canceled."
+            return
         }
     }
 
@@ -162,7 +211,12 @@ final class Recorder: ObservableObject {
         systemReading = TrackReading()
         micReading = TrackReading()
         elapsed = .zero
-        if dictation { dictationOverlay.show(shortcut: shortcut) }
+        if dictation {
+            dictationOverlay.show(shortcut: shortcut)
+            cancelMonitor.start { [weak self] in
+                self?.cancelDictation()
+            }
+        }
 
         Task {
             do {
@@ -172,6 +226,7 @@ final class Recorder: ObservableObject {
                     isDictating = false
                     phase = .ready
                     dictationOverlay.hide()
+                    cancelMonitor.stop()
                     return
                 }
                 let folder = try makeSessionFolder()
@@ -223,15 +278,21 @@ final class Recorder: ObservableObject {
         guard phase == .recording else { return }
         log.info("Recording stopping")
         shortcutHeld = false
-        dictationOverlay.hide()
-        phase = .stopping
         let dictation = isDictating
+        if dictation {
+            dictationOverlay.showTranscribing()
+        } else {
+            dictationOverlay.hide()
+        }
+        phase = .stopping
         Task {
             await finish(transcribeAfterSaving: dictation || autoTranscribe, copyToClipboard: dictation)
         }
     }
 
     func quit() {
+        cancelMonitor.stop()
+        dictationOverlay.hide()
         switch phase {
         case .ready:
             NSApp.terminate(nil)
@@ -285,6 +346,10 @@ final class Recorder: ObservableObject {
         guard let transcription, !transcription.isCancelled else { return }
         transcription.cancel()
         transcriptionStage = "Canceling transcription…"
+        if isDictating {
+            dictationOverlay.hide()
+            cancelMonitor.stop()
+        }
     }
 
     private func transcribe(session: URL, copyToClipboard: Bool = false) {
@@ -293,6 +358,9 @@ final class Recorder: ObservableObject {
         transcriptLibrary.busySession = session
         transcriptionProblem = nil
         transcriptionStage = "Preparing transcription…"
+        if isDictating {
+            dictationOverlay.showTranscribing(stage: "Transcribing…")
+        }
         transcription = Task {
             defer {
                 transcription = nil
@@ -300,10 +368,20 @@ final class Recorder: ObservableObject {
                 phase = .ready
                 transcriptLibrary.busySession = nil
                 transcriptLibrary.rememberSession(session)
+                if isDictating {
+                    dictationOverlay.hide()
+                    cancelMonitor.stop()
+                    isDictating = false
+                }
             }
             do {
                 let summary = try await transcriber.transcribe(session: session) { [weak self] stage in
-                    if self?.transcription?.isCancelled == false { self?.transcriptionStage = stage }
+                    if self?.transcription?.isCancelled == false {
+                        self?.transcriptionStage = stage
+                        if self?.isDictating == true {
+                            self?.dictationOverlay.updateStage(stage)
+                        }
+                    }
                 }
                 try Task.checkCancellation()
                 lastSession = session
@@ -327,14 +405,17 @@ final class Recorder: ObservableObject {
                         NSPasteboard.general.clearContents()
                         if NSPasteboard.general.setString(speech, forType: .string) {
                             status = "Dictation copied to clipboard."
+                            NSHapticFeedbackManager.defaultPerformer.perform(.alignment, performanceTime: .now)
                         } else {
                             transcriptionProblem = "Transcript saved. Could not copy it to the clipboard."
                         }
                     }
+                } else {
+                    NSHapticFeedbackManager.defaultPerformer.perform(.alignment, performanceTime: .now)
                 }
             } catch {
                 if Task.isCancelled {
-                    status = "Transcription canceled."
+                    status = isDictating ? "Dictation canceled." : "Transcription canceled."
                 } else {
                     transcriptionProblem = error.localizedDescription
                 }
@@ -378,7 +459,6 @@ final class Recorder: ObservableObject {
     ) async {
         phase = .stopping
         shortcutHeld = false
-        dictationOverlay.hide()
         monitor?.cancel()
         monitor = nil
 
@@ -413,11 +493,16 @@ final class Recorder: ObservableObject {
         }
         problem = NSOrderedSet(array: errors).array.compactMap { $0 as? String }.joined(separator: " ")
         if problem?.isEmpty == true { problem = nil }
-        isDictating = false
-        phase = .ready
-        if transcribeAfterSaving, let savedSession {
-            transcribe(session: savedSession, copyToClipboard: copyToClipboard && errors.isEmpty)
+
+        if transcribeAfterSaving, let savedSession, errors.isEmpty {
+            transcribe(session: savedSession, copyToClipboard: copyToClipboard)
         } else {
+            if isDictating {
+                dictationOverlay.hide()
+                cancelMonitor.stop()
+                isDictating = false
+            }
+            phase = .ready
             transcriptLibrary.busySession = nil
             transcriptLibrary.reload()
         }

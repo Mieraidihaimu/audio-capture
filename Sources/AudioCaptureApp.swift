@@ -43,8 +43,17 @@ private struct CaptureStatusLabel: View {
     @ObservedObject var recorder: Recorder
 
     var body: some View {
-        Image(systemName: statusIcon)
-            .accessibilityLabel(statusDescription)
+        HStack(spacing: 4) {
+            Image(systemName: statusIcon)
+                .foregroundStyle(iconColor)
+                .symbolEffect(.pulse, isActive: recorder.phase == .recording)
+                .symbolEffect(.rotate, isActive: recorder.phase == .transcribing)
+            if recorder.phase == .recording {
+                Text(elapsedTime)
+                    .font(.caption.monospacedDigit())
+            }
+        }
+        .accessibilityLabel(statusDescription)
     }
 
     private var statusIcon: String {
@@ -52,16 +61,29 @@ private struct CaptureStatusLabel: View {
         return switch recorder.phase {
         case .ready, .choosingSession: "waveform"
         case .starting, .recording, .stopping: "record.circle.fill"
-        case .transcribing: "text.bubble"
+        case .transcribing: "arrow.triangle.2.circlepath"
         }
     }
 
+    private var iconColor: Color {
+        switch recorder.phase {
+        case .recording: .red
+        case .transcribing: .accentColor
+        default: .primary
+        }
+    }
+
+    private var elapsedTime: String {
+        let seconds = Int(recorder.elapsed.components.seconds)
+        return String(format: "%02d:%02d", seconds / 60, seconds % 60)
+    }
+
     private var statusDescription: String {
-        if recorder.isDictating { return "Audio Capture dictating" }
+        if recorder.isDictating { return "Audio Capture dictating, \(elapsedTime) elapsed" }
         switch recorder.phase {
         case .ready, .choosingSession: return "Audio Capture"
         case .starting: return "Audio Capture starting"
-        case .recording: return "Audio Capture recording"
+        case .recording: return "Audio Capture recording, \(elapsedTime) elapsed"
         case .stopping: return "Audio Capture saving"
         case .transcribing: return "Audio Capture transcribing"
         }
@@ -84,6 +106,9 @@ private struct CapturePanel: View {
         }
         .padding(14)
         .frame(width: 328)
+        .onAppear {
+            recorder.refreshApps()
+        }
     }
 
     private var header: some View {
@@ -113,6 +138,8 @@ private struct CapturePanel: View {
         switch recorder.phase {
         case .ready:
             VStack(alignment: .leading, spacing: 7) {
+                sourceSwitcherPill
+
                 HStack(spacing: 8) {
                     if recorder.canStart {
                         primaryButton("Start Recording", symbol: "record.circle", action: recorder.start)
@@ -158,6 +185,106 @@ private struct CapturePanel: View {
         }
     }
 
+    private var sourceSwitcherPill: some View {
+        Menu {
+            Section("Capture Source") {
+                Button {
+                    recorder.source = .system
+                } label: {
+                    if recorder.source == .system {
+                        Label("All output · Core Audio", systemImage: "checkmark")
+                    } else {
+                        Text("All output · Core Audio")
+                    }
+                }
+
+                Button {
+                    recorder.source = .screenKit
+                } label: {
+                    if recorder.source == .screenKit {
+                        Label("ScreenCaptureKit", systemImage: "checkmark")
+                    } else {
+                        Text("ScreenCaptureKit")
+                    }
+                }
+            }
+
+            Section("Applications") {
+                if recorder.apps.isEmpty {
+                    Button("No audio apps detected") {}
+                        .disabled(true)
+                } else {
+                    ForEach(recorder.apps) { app in
+                        Button {
+                            recorder.source = .application
+                            recorder.selectedApp = app.id
+                        } label: {
+                            if recorder.source == .application && recorder.selectedApp == app.id {
+                                Label(app.name, systemImage: "checkmark")
+                            } else {
+                                Text(app.name)
+                            }
+                        }
+                    }
+                }
+
+                Button("Refresh Audio Apps", systemImage: "arrow.clockwise") {
+                    recorder.refreshApps()
+                }
+            }
+
+            Divider()
+
+            Button("Audio Settings…", systemImage: "gearshape") {
+                showSettings()
+            }
+        } label: {
+            HStack(spacing: 5) {
+                Image(systemName: sourceIcon)
+                    .font(.caption2)
+                    .foregroundStyle(.secondary)
+                Text(activeSourceTitle)
+                    .font(.caption.weight(.medium))
+                    .lineLimit(1)
+                Image(systemName: "chevron.down")
+                    .font(.caption2.weight(.semibold))
+                    .foregroundStyle(.secondary)
+            }
+            .padding(.horizontal, 8)
+            .padding(.vertical, 4)
+            .background(.quaternary.opacity(0.6), in: Capsule())
+        }
+        .menuStyle(.borderlessButton)
+        .menuIndicator(.hidden)
+        .fixedSize()
+        .help("Select capture source or open settings")
+    }
+
+    private var activeSourceTitle: String {
+        switch recorder.source {
+        case .application:
+            if let app = recorder.apps.first(where: { $0.id == recorder.selectedApp }) {
+                return app.name
+            }
+            return "Select App"
+        case .system:
+            return "All output · Core Audio"
+        case .screenKit:
+            return "ScreenCaptureKit"
+        }
+    }
+
+    private var sourceIcon: String {
+        switch recorder.source {
+        case .application:
+            return "app.badge"
+        case .system:
+            return "speaker.wave.2"
+        case .screenKit:
+            return "display"
+        }
+    }
+
     private func showSettings() {
         NSApp.activate()
         openSettings()
@@ -187,38 +314,71 @@ private struct CapturePanel: View {
 
     private var levels: some View {
         VStack(spacing: 6) {
-            meter("System", symbol: "speaker.wave.2", reading: recorder.systemReading)
+            meter("System", symbol: "speaker.wave.2", reading: recorder.systemReading, diagnostic: systemDiagnostic)
             if recorder.includeMic {
-                meter("Mic", symbol: "mic", reading: recorder.micReading)
+                meter("Mic", symbol: "mic", reading: recorder.micReading, diagnostic: micDiagnostic)
             }
         }
         .padding(8)
         .background(.quaternary.opacity(0.35), in: RoundedRectangle(cornerRadius: 8))
     }
 
-    private func meter(_ name: String, symbol: String, reading: TrackReading) -> some View {
+    private var systemDiagnostic: String {
+        switch recorder.source {
+        case .application:
+            return "Waiting for application playback"
+        case .system, .screenKit:
+            return "Waiting for playback"
+        }
+    }
+
+    private var micDiagnostic: String {
+        "Muted mic"
+    }
+
+    private func meter(_ name: String, symbol: String, reading: TrackReading, diagnostic: String) -> some View {
         HStack(spacing: 8) {
             Label(name, systemImage: symbol)
                 .font(.caption.weight(.medium))
-                .frame(width: 65, alignment: .leading)
+                .frame(width: 54, alignment: .leading)
 
             GeometryReader { geometry in
                 Capsule().fill(.secondary.opacity(0.16))
-                Capsule().fill(Color.accentColor)
+                Capsule()
+                    .fill(
+                        LinearGradient(
+                            stops: [
+                                .init(color: .accentColor, location: 0),
+                                .init(color: reading.level > 0.75 ? .orange : .accentColor, location: 0.8),
+                                .init(color: reading.level > 0.9 ? .red : (reading.level > 0.75 ? .orange : .accentColor), location: 1.0)
+                            ],
+                            startPoint: .leading,
+                            endPoint: .trailing
+                        )
+                    )
                     .frame(width: geometry.size.width * reading.level)
                     .animation(.easeOut(duration: 0.16), value: reading.level)
+
+                if reading.level > 0.05 {
+                    Capsule()
+                        .fill(reading.level > 0.85 ? Color.red : Color.primary.opacity(0.7))
+                        .frame(width: 2, height: 7)
+                        .offset(x: max(0, min(geometry.size.width - 2, geometry.size.width * reading.level - 1)), y: -1)
+                        .animation(.easeOut(duration: 0.16), value: reading.level)
+                }
             }
             .frame(height: 5)
 
             if reading.frames == 0 {
-                Text("Waiting")
+                Text(diagnostic)
                     .font(.caption2)
                     .foregroundStyle(.secondary)
+                    .lineLimit(1)
             }
         }
         .accessibilityElement(children: .ignore)
         .accessibilityLabel("\(name) audio level")
-        .accessibilityValue(reading.frames == 0 ? "Waiting for audio" : "\(Int(reading.level * 100)) percent")
+        .accessibilityValue(reading.frames == 0 ? diagnostic : "\(Int(reading.level * 100)) percent")
     }
 
     @ViewBuilder private var messages: some View {
@@ -241,6 +401,7 @@ private struct RecentTranscripts: View {
     @Binding var selection: SavedTranscript.ID?
     @Binding var filter: TranscriptFilter
     @Environment(\.openWindow) private var openWindow
+    @State private var copiedID: SavedTranscript.ID?
 
     private var recent: ArraySlice<SavedTranscript> {
         library.transcripts(matching: filter).prefix(3)
@@ -287,12 +448,21 @@ private struct RecentTranscripts: View {
                     .accessibilityHint("Opens in Transcripts")
 
                     TranscriptStarButton(library: library, entry: entry)
-                    Button("Copy Text", systemImage: "doc.on.doc") { library.copy(entry) }
-                        .labelStyle(.iconOnly)
-                        .buttonStyle(.borderless)
-                        .help("Copy transcript text")
+                    Button {
+                        copyTranscript(entry)
+                    } label: {
+                        Image(systemName: copiedID == entry.id ? "checkmark" : "doc.on.doc")
+                            .foregroundStyle(copiedID == entry.id ? .green : .primary)
+                    }
+                    .buttonStyle(.borderless)
+                    .help(copiedID == entry.id ? "Copied" : "Copy transcript text")
+                    .accessibilityLabel(copiedID == entry.id ? "Copied" : "Copy transcript text")
                 }
                 .padding(8)
+                .contentShape(RoundedRectangle(cornerRadius: 7))
+                .onTapGesture {
+                    openTranscript(entry)
+                }
                 .background(.quaternary.opacity(0.4), in: RoundedRectangle(cornerRadius: 7))
             }
             if let message = library.problem ?? library.notice {
@@ -304,8 +474,29 @@ private struct RecentTranscripts: View {
         .onAppear(perform: library.reload)
     }
 
+    private func copyTranscript(_ entry: SavedTranscript) {
+        library.copy(entry)
+        withAnimation(.easeInOut(duration: 0.15)) {
+            copiedID = entry.id
+        }
+        Task {
+            try? await Task.sleep(for: .milliseconds(1200))
+            if copiedID == entry.id {
+                withAnimation(.easeInOut(duration: 0.15)) {
+                    copiedID = nil
+                }
+            }
+        }
+    }
+
     private func openTranscript(_ entry: SavedTranscript? = nil) {
-        if let entry { selection = entry.id }
+        if let entry {
+            if (filter == .starred && !library.isStarred(entry)) ||
+               (filter == .unstarred && library.isStarred(entry)) {
+                filter = .all
+            }
+            selection = entry.id
+        }
         openWindow(id: "transcripts")
         NSApp.activate()
     }

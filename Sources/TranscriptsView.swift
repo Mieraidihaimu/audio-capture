@@ -5,15 +5,42 @@ struct TranscriptsView: View {
     @ObservedObject var library: TranscriptLibrary
     @Binding var selection: SavedTranscript.ID?
     @Binding var filter: TranscriptFilter
+
     @State private var searchText = ""
+    @State private var searchMode: SearchMode = .hybrid
+    @State private var searchResults: [SearchResultDocument] = []
+    @State private var searchResultsByID: [SavedTranscript.ID: SearchResultDocument] = [:]
+    @State private var isSearching = false
+    @State private var targetJumpTime: TimeInterval?
+    @State private var targetSegmentID: Int?
     @State private var confirmsBulkTrash = false
     @State private var pendingTrash: Set<SavedTranscript.ID> = []
 
+    private var isSearchActive: Bool {
+        !searchText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+    }
+
     private var visibleEntries: [SavedTranscript] {
         let base = library.transcripts(matching: filter)
-        let query = searchText.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !query.isEmpty else { return base }
-        return base.filter { library.matchesSearch($0, query: query) }
+        guard isSearchActive else { return base }
+
+        let entryMap = Dictionary(uniqueKeysWithValues: base.map { ($0.id, $0) })
+        var ordered: [SavedTranscript] = []
+
+        for result in searchResults {
+            if let entry = entryMap[result.id] {
+                ordered.append(entry)
+            } else if filter == .all {
+                let entry = SavedTranscript(
+                    url: result.url,
+                    date: result.date,
+                    source: result.sourceTitle,
+                    preview: result.topSnippet
+                )
+                ordered.append(entry)
+            }
+        }
+        return ordered
     }
 
     private var selected: SavedTranscript? {
@@ -23,23 +50,18 @@ struct TranscriptsView: View {
     var body: some View {
         NavigationSplitView {
             List(visibleEntries, selection: $selection) { entry in
-                HStack(alignment: .top, spacing: 8) {
-                    VStack(alignment: .leading, spacing: 5) {
-                        HStack {
-                            Text(entry.source).fontWeight(.medium)
-                            if library.isBusy(entry) {
-                                Image(systemName: "waveform").foregroundStyle(.secondary)
-                            }
-                        }
-                        Text(entry.date, format: .dateTime.month(.abbreviated).day().hour().minute())
-                            .font(.caption).foregroundStyle(.secondary)
-                        Text(entry.preview)
-                            .font(.subheadline).foregroundStyle(.secondary)
-                            .lineLimit(2)
+                let searchDoc = searchResultsByID[entry.id]
+                TranscriptSidebarRow(
+                    entry: entry,
+                    library: library,
+                    searchDoc: searchDoc,
+                    isSearchActive: isSearchActive,
+                    onJumpToSegment: { segment in
+                        selection = entry.id
+                        targetJumpTime = segment.timestamp
+                        targetSegmentID = segment.segmentIndex
                     }
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    TranscriptStarButton(library: library, entry: entry)
-                }
+                )
                 .padding(.vertical, 5)
                 .tag(entry.id)
                 .contextMenu {
@@ -55,12 +77,12 @@ struct TranscriptsView: View {
                         .disabled(library.isBusy(entry))
                 }
             }
-            .searchable(text: $searchText, prompt: "Search transcripts")
+            .searchable(text: $searchText, prompt: "Search transcripts with FTS5 & AI")
             .navigationTitle("Transcripts")
-            .navigationSplitViewColumnWidth(min: 230, ideal: 280, max: 360)
+            .navigationSplitViewColumnWidth(min: 240, ideal: 300, max: 380)
             .overlay {
                 if visibleEntries.isEmpty {
-                    if !searchText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                    if isSearchActive {
                         ContentUnavailableView.search(text: searchText)
                     } else {
                         ContentUnavailableView(
@@ -71,9 +93,29 @@ struct TranscriptsView: View {
                 }
             }
             .safeAreaInset(edge: .top, spacing: 0) {
-                HStack {
-                    TranscriptFilterMenu(filter: $filter)
-                    Spacer()
+                VStack(spacing: 8) {
+                    HStack {
+                        TranscriptFilterMenu(filter: $filter)
+                        Spacer()
+                        if isSearching {
+                            ProgressView()
+                                .controlSize(.mini)
+                        } else if isSearchActive {
+                            Text("\(searchResults.count) \(searchResults.count == 1 ? "result" : "results")")
+                                .font(.caption2)
+                                .foregroundStyle(.secondary)
+                        }
+                    }
+
+                    if isSearchActive {
+                        Picker("Search Mode", selection: $searchMode) {
+                            ForEach(SearchMode.allCases) { mode in
+                                Text(mode.rawValue).tag(mode)
+                            }
+                        }
+                        .pickerStyle(.segmented)
+                        .controlSize(.small)
+                    }
                 }
                 .padding(.horizontal, 16)
                 .padding(.vertical, 8)
@@ -89,7 +131,13 @@ struct TranscriptsView: View {
             }
         } detail: {
             if let selected {
-                TranscriptDetail(entry: selected, library: library)
+                TranscriptDetail(
+                    entry: selected,
+                    library: library,
+                    searchQuery: searchText,
+                    targetJumpTime: $targetJumpTime,
+                    targetSegmentID: $targetSegmentID
+                )
             } else {
                 ContentUnavailableView("Select a transcript", systemImage: "text.alignleft")
             }
@@ -150,6 +198,106 @@ struct TranscriptsView: View {
         }
         .onChange(of: visibleEntries.map(\.id), initial: true) { _, ids in
             if !ids.contains(where: { $0 == selection }) { selection = ids.first }
+        }
+        .task(id: searchText + "|" + searchMode.rawValue) {
+            let query = searchText.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !query.isEmpty else {
+                searchResults = []
+                searchResultsByID = [:]
+                isSearching = false
+                return
+            }
+            isSearching = true
+            try? await Task.sleep(nanoseconds: 120_000_000)
+            guard !Task.isCancelled else { return }
+
+            let results = await library.search(query: query, mode: searchMode)
+            guard !Task.isCancelled else { return }
+
+            searchResults = results
+            var map: [SavedTranscript.ID: SearchResultDocument] = [:]
+            for r in results {
+                map[r.id] = r
+            }
+            searchResultsByID = map
+            isSearching = false
+        }
+    }
+}
+
+struct TranscriptSidebarRow: View {
+    let entry: SavedTranscript
+    @ObservedObject var library: TranscriptLibrary
+    let searchDoc: SearchResultDocument?
+    let isSearchActive: Bool
+    let onJumpToSegment: (SearchResultSegment) -> Void
+
+    var body: some View {
+        HStack(alignment: .top, spacing: 8) {
+            VStack(alignment: .leading, spacing: 5) {
+                HStack(spacing: 6) {
+                    Text(entry.source).fontWeight(.medium)
+                    if library.isBusy(entry) {
+                        Image(systemName: "waveform").foregroundStyle(.secondary)
+                    }
+                    if let doc = searchDoc, isSearchActive {
+                        HStack(spacing: 3) {
+                            Image(systemName: "sparkle.magnifyingglass")
+                                .font(.system(size: 9))
+                            Text("\(doc.totalMatchCount) \(doc.totalMatchCount == 1 ? "match" : "matches")")
+                                .font(.caption2.weight(.semibold))
+                        }
+                        .padding(.horizontal, 6)
+                        .padding(.vertical, 2)
+                        .background(Capsule().fill(Color.accentColor.opacity(0.12)))
+                        .foregroundStyle(Color.accentColor)
+                    }
+                }
+
+                Text(entry.date, format: .dateTime.month(.abbreviated).day().hour().minute())
+                    .font(.caption).foregroundStyle(.secondary)
+
+                if let doc = searchDoc, isSearchActive {
+                    Text(doc.attributedSnippet)
+                        .font(.subheadline)
+                        .lineLimit(3)
+
+                    let timed = doc.matchedSegments.filter { $0.timestampLabel != nil }
+                    if !timed.isEmpty {
+                        ScrollView(.horizontal, showsIndicators: false) {
+                            HStack(spacing: 5) {
+                                ForEach(timed.prefix(4)) { seg in
+                                    Button {
+                                        onJumpToSegment(seg)
+                                    } label: {
+                                        HStack(spacing: 3) {
+                                            Image(systemName: "play.fill").font(.system(size: 7))
+                                            Text(seg.timestampLabel ?? "")
+                                                .font(.caption2.monospacedDigit().weight(.medium))
+                                        }
+                                        .padding(.horizontal, 6)
+                                        .padding(.vertical, 2)
+                                        .background(Capsule().fill(Color.secondary.opacity(0.12)))
+                                    }
+                                    .buttonStyle(.plain)
+                                    .help("Jump to \(seg.timestampLabel ?? "") in transcript")
+                                }
+                                if timed.count > 4 {
+                                    Text("+\(timed.count - 4)")
+                                        .font(.caption2)
+                                        .foregroundStyle(.tertiary)
+                                }
+                            }
+                        }
+                    }
+                } else {
+                    Text(entry.preview)
+                        .font(.subheadline).foregroundStyle(.secondary)
+                        .lineLimit(2)
+                }
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            TranscriptStarButton(library: library, entry: entry)
         }
     }
 }
@@ -265,6 +413,9 @@ enum DetailViewMode: String, CaseIterable {
 private struct TranscriptDetail: View {
     let entry: SavedTranscript
     @ObservedObject var library: TranscriptLibrary
+    var searchQuery: String = ""
+    @Binding var targetJumpTime: TimeInterval?
+    @Binding var targetSegmentID: Int?
 
     @State private var viewMode: DetailViewMode = .interactive
     @State private var content = ""
@@ -318,7 +469,9 @@ private struct TranscriptDetail: View {
                 InteractiveSegmentsView(
                     segments: segments,
                     fallbackContent: content,
-                    playerModel: playerModel
+                    playerModel: playerModel,
+                    searchQuery: searchQuery,
+                    targetSegmentID: targetSegmentID
                 )
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
 
@@ -345,6 +498,15 @@ private struct TranscriptDetail: View {
         .task(id: entry) {
             loadContent()
             playerModel.loadAudio(for: entry)
+            if let jump = targetJumpTime {
+                playerModel.seek(to: jump)
+            }
+        }
+        .onChange(of: targetJumpTime) { _, newTime in
+            if let newTime {
+                playerModel.seek(to: newTime)
+                playerModel.play()
+            }
         }
         .onChange(of: entry.id) { _, _ in
             viewMode = .interactive
@@ -405,6 +567,8 @@ private struct InteractiveSegmentsView: View {
     let segments: [TranscriptSegment]
     let fallbackContent: String
     @ObservedObject var playerModel: AudioPlayerModel
+    var searchQuery: String = ""
+    var targetSegmentID: Int? = nil
 
     var body: some View {
         if segments.isEmpty {
@@ -423,12 +587,30 @@ private struct InteractiveSegmentsView: View {
                             TranscriptSegmentRow(
                                 segment: segment,
                                 isActive: isSegmentActive(segment),
+                                isTarget: segment.id == targetSegmentID,
+                                searchQuery: searchQuery,
                                 playerModel: playerModel
                             )
                             .id(segment.id)
                         }
                     }
                     .padding(24)
+                }
+                .onChange(of: targetSegmentID) { _, newID in
+                    if let newID {
+                        withAnimation(.easeInOut(duration: 0.3)) {
+                            proxy.scrollTo(newID, anchor: .center)
+                        }
+                    }
+                }
+                .onAppear {
+                    if let targetSegmentID {
+                        DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) {
+                            withAnimation(.easeInOut(duration: 0.3)) {
+                                proxy.scrollTo(targetSegmentID, anchor: .center)
+                            }
+                        }
+                    }
                 }
                 .onChange(of: activeSegmentID) { _, newID in
                     if let newID, playerModel.isPlaying {
@@ -459,6 +641,8 @@ private struct InteractiveSegmentsView: View {
 private struct TranscriptSegmentRow: View {
     let segment: TranscriptSegment
     let isActive: Bool
+    var isTarget: Bool = false
+    var searchQuery: String = ""
     @ObservedObject var playerModel: AudioPlayerModel
 
     var body: some View {
@@ -478,34 +662,42 @@ private struct TranscriptSegmentRow: View {
                     .padding(.vertical, 4)
                     .background(
                         Capsule()
-                            .fill(isActive ? Color.accentColor : Color.secondary.opacity(0.12))
+                            .fill(isActive || isTarget ? Color.accentColor : Color.secondary.opacity(0.12))
                     )
-                    .foregroundStyle(isActive ? Color.white : Color.secondary)
+                    .foregroundStyle(isActive || isTarget ? Color.white : Color.secondary)
                 }
                 .buttonStyle(.plain)
                 .disabled(playerModel.availableTracks.isEmpty)
                 .help(playerModel.availableTracks.isEmpty ? "No audio recording available" : "Play from \(label)")
             }
 
-            Text(segment.text)
-                .font(.body)
-                .lineSpacing(5)
-                .foregroundStyle(isActive ? Color.primary : Color.primary.opacity(0.9))
-                .fontWeight(isActive ? .medium : .regular)
-                .textSelection(.enabled)
-                .frame(maxWidth: .infinity, alignment: .leading)
+            if !searchQuery.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                Text(TranscriptSearchIndex.highlightMatches(in: segment.text, query: searchQuery))
+                    .font(.body)
+                    .lineSpacing(5)
+                    .textSelection(.enabled)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+            } else {
+                Text(segment.text)
+                    .font(.body)
+                    .lineSpacing(5)
+                    .foregroundStyle(isActive ? Color.primary : Color.primary.opacity(0.9))
+                    .fontWeight(isActive ? .medium : .regular)
+                    .textSelection(.enabled)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+            }
         }
         .padding(.horizontal, 10)
         .padding(.vertical, 6)
         .background(
             RoundedRectangle(cornerRadius: 8, style: .continuous)
-                .fill(isActive ? Color.accentColor.opacity(0.12) : Color.clear)
+                .fill(isTarget ? Color.accentColor.opacity(0.18) : (isActive ? Color.accentColor.opacity(0.12) : Color.clear))
         )
         .overlay(
             RoundedRectangle(cornerRadius: 8, style: .continuous)
-                .strokeBorder(isActive ? Color.accentColor.opacity(0.28) : Color.clear, lineWidth: 1)
+                .strokeBorder(isTarget ? Color.accentColor : (isActive ? Color.accentColor.opacity(0.28) : Color.clear), lineWidth: isTarget ? 1.5 : 1)
         )
-        .animation(.easeInOut(duration: 0.2), value: isActive)
+        .animation(.easeInOut(duration: 0.2), value: isActive || isTarget)
     }
 }
 

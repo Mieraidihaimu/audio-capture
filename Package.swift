@@ -22,6 +22,11 @@ let package = Package(
                 .process("Assets.xcassets"),
                 .process("AppIcon.icns")
             ]
+        ),
+        .testTarget(
+            name: "AudioCaptureTests",
+            dependencies: ["AudioCapture"],
+            path: "Tests"
         )
     ]
 )

@@ -270,6 +270,9 @@ private struct TranscriptDetail: View {
     @State private var content = ""
     @State private var editedContent = ""
     @State private var segments: [TranscriptSegment] = []
+    @State private var bookmarks: [SessionBookmark] = []
+    @State private var notes: String?
+    @State private var showNotes = true
     @State private var isSaving = false
     @State private var saveErrorMessage: String?
     @State private var showUnsavedAlert = false
@@ -312,6 +315,60 @@ private struct TranscriptDetail: View {
             .padding(.bottom, 12)
 
             Divider()
+
+            if !bookmarks.isEmpty {
+                ScrollView(.horizontal, showsIndicators: false) {
+                    HStack(spacing: 8) {
+                        Label("Bookmarks:", systemImage: "bookmark.fill")
+                            .font(.caption.weight(.semibold))
+                            .foregroundStyle(Color.orange)
+
+                        ForEach(bookmarks) { b in
+                            Button {
+                                playerModel.seekAndPlay(to: b.timestamp)
+                            } label: {
+                                HStack(spacing: 4) {
+                                    Image(systemName: "bookmark.fill")
+                                        .font(.system(size: 9))
+                                    Text(b.formattedTimestamp)
+                                        .font(.caption.monospacedDigit().weight(.semibold))
+                                    if let label = b.label, !label.isEmpty {
+                                        Text("· \(label)")
+                                            .font(.caption)
+                                    }
+                                }
+                                .padding(.horizontal, 8)
+                                .padding(.vertical, 3.5)
+                                .background(Color.orange.opacity(0.12), in: Capsule())
+                                .foregroundStyle(Color.orange)
+                            }
+                            .buttonStyle(.plain)
+                            .help("Jump audio playback to \(b.formattedTimestamp)")
+                        }
+                    }
+                    .padding(.horizontal, 24)
+                    .padding(.vertical, 6)
+                }
+                .background(Color.orange.opacity(0.04))
+                Divider()
+            }
+
+            if let sessionNotes = notes, !sessionNotes.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                DisclosureGroup(isExpanded: $showNotes) {
+                    Text(sessionNotes)
+                        .font(.system(.body, design: .monospaced))
+                        .textSelection(.enabled)
+                        .padding(10)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .background(Color(nsColor: .controlBackgroundColor).opacity(0.4), in: RoundedRectangle(cornerRadius: 8))
+                } label: {
+                    Label("Meeting Notes", systemImage: "note.text")
+                        .font(.subheadline.weight(.medium))
+                }
+                .padding(.horizontal, 24)
+                .padding(.vertical, 6)
+                Divider()
+            }
 
             switch viewMode {
             case .interactive:
@@ -372,6 +429,8 @@ private struct TranscriptDetail: View {
     }
 
     private func loadContent() {
+        bookmarks = library.bookmarks(for: entry.session)
+        notes = library.notes(for: entry.session)
         do {
             let loaded = try library.content(of: entry)
             content = loaded

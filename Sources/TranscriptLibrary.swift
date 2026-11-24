@@ -12,6 +12,25 @@ struct SavedTranscript: Identifiable, Hashable {
 
     var id: String { url.path }
     var session: URL { url.deletingLastPathComponent() }
+
+    var bookmarksURL: URL { session.appendingPathComponent("bookmarks.json") }
+    var notesURL: URL { session.appendingPathComponent("notes.txt") }
+    var scratchpadURL: URL { session.appendingPathComponent("scratchpad.json") }
+
+    var hasBookmarks: Bool { FileManager.default.fileExists(atPath: bookmarksURL.path) }
+    var hasNotes: Bool { FileManager.default.fileExists(atPath: notesURL.path) }
+
+    func bookmarks() -> [SessionBookmark] {
+        guard hasBookmarks, let data = try? Data(contentsOf: bookmarksURL) else { return [] }
+        let decoder = JSONDecoder()
+        decoder.dateDecodingStrategy = .iso8601
+        return (try? decoder.decode([SessionBookmark].self, from: data)) ?? []
+    }
+
+    func notes() -> String? {
+        guard hasNotes else { return nil }
+        return try? String(contentsOf: notesURL, encoding: .utf8)
+    }
 }
 
 enum TranscriptFilter: String, CaseIterable {
@@ -58,6 +77,30 @@ final class TranscriptLibrary: ObservableObject {
 
     func isStarred(_ entry: SavedTranscript) -> Bool {
         starredIDs.contains(entry.id)
+    }
+
+    func bookmarks(for session: URL) -> [SessionBookmark] {
+        let url = session.appendingPathComponent("bookmarks.json")
+        guard FileManager.default.fileExists(atPath: url.path),
+              let data = try? Data(contentsOf: url) else { return [] }
+        let decoder = JSONDecoder()
+        decoder.dateDecodingStrategy = .iso8601
+        return (try? decoder.decode([SessionBookmark].self, from: data)) ?? []
+    }
+
+    func notes(for session: URL) -> String? {
+        let url = session.appendingPathComponent("notes.txt")
+        guard FileManager.default.fileExists(atPath: url.path) else { return nil }
+        return try? String(contentsOf: url, encoding: .utf8)
+    }
+
+    func scratchpadDocument(for session: URL) -> ScratchpadDocument? {
+        let url = session.appendingPathComponent("scratchpad.json")
+        guard FileManager.default.fileExists(atPath: url.path),
+              let data = try? Data(contentsOf: url) else { return nil }
+        let decoder = JSONDecoder()
+        decoder.dateDecodingStrategy = .iso8601
+        return try? decoder.decode(ScratchpadDocument.self, from: data)
     }
 
     func toggleStar(_ entry: SavedTranscript) {

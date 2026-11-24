@@ -61,6 +61,7 @@ private final class CaptureAppDelegate: NSObject, NSApplicationDelegate {
     func applicationDidFinishLaunching(_ notification: Notification) {
         recorder.installDictationShortcut()
         recorder.installCaptureShortcut()
+        recorder.installBookmarkShortcut()
         if !UserDefaults.standard.bool(forKey: "hasSeenOnboarding") {
             NSApp.activate(ignoringOtherApps: true)
         }
@@ -159,6 +160,15 @@ private struct CapturePanel: View {
                     .foregroundStyle(.red)
                     .accessibilityLabel("\(recorder.isDictating ? "Dictating" : "Recording"), \(elapsedTime) elapsed")
             }
+            Button("Scratchpad", systemImage: "note.text") {
+                recorder.scratchpadWindow.toggle()
+            }
+            .labelStyle(.iconOnly)
+            .buttonStyle(.borderless)
+            .controlSize(.large)
+            .help("Meeting Scratchpad")
+            .accessibilityLabel("Meeting Scratchpad")
+
             Button("Settings", systemImage: "gearshape", action: showSettings)
                 .labelStyle(.iconOnly)
                 .buttonStyle(.borderless)
@@ -207,7 +217,37 @@ private struct CapturePanel: View {
                 primaryButton("Finish & Copy", symbol: "stop.fill", tint: .red, action: recorder.stop)
             } else {
                 levels
-                primaryButton("Stop Recording", symbol: "stop.fill", shortcut: CaptureShortcut.symbols, tint: .red, action: recorder.stop)
+                HStack(spacing: 8) {
+                    primaryButton("Stop Recording", symbol: "stop.fill", shortcut: CaptureShortcut.symbols, tint: .red, action: recorder.stop)
+                    Button {
+                        recorder.scratchpadWindow.toggle()
+                    } label: {
+                        Label(recorder.scratchpadWindow.isVisible ? "Hide Notes" : "Scratchpad", systemImage: "note.text")
+                    }
+                    .buttonStyle(.bordered)
+                    .controlSize(.large)
+                    .help("Toggle Meeting Scratchpad")
+                }
+
+                HStack {
+                    Button {
+                        _ = recorder.addBookmark()
+                    } label: {
+                        Label("Bookmark Moment", systemImage: "bookmark")
+                            .font(.caption)
+                    }
+                    .buttonStyle(.link)
+
+                    Spacer()
+
+                    Text(BookmarkShortcut.symbols)
+                        .font(.system(size: 10, weight: .semibold, design: .rounded))
+                        .padding(.horizontal, 4)
+                        .padding(.vertical, 1.5)
+                        .background(.quaternary, in: RoundedRectangle(cornerRadius: 3.5))
+                        .foregroundStyle(.secondary)
+                }
+                .padding(.top, 2)
             }
         case .starting:
             progress(recorder.isDictating ? "Preparing microphone…" : "Starting recording…")

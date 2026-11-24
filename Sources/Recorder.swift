@@ -46,11 +46,17 @@ final class Recorder: ObservableObject {
     @Published private(set) var dictationKey: DictationKey
     @Published private(set) var shortcutProblem: String?
     @Published private(set) var captureShortcutProblem: String?
+    @Published private(set) var bookmarkShortcutProblem: String?
+    @Published private(set) var activeBookmarks: [SessionBookmark] = []
+
+    let scratchpadModel = ScratchpadModel.shared
+    let scratchpadWindow = ScratchpadWindowController.shared
 
     private var monitor: Task<Void, Never>?
     private var transcription: Task<Void, Never>?
     private var dictationShortcut: DictationShortcut?
     private var captureShortcut: CaptureShortcut?
+    private var bookmarkShortcut: BookmarkShortcut?
     private var readSystem: (() -> TrackReading)?
     private var stopSystem: (() async -> String?)?
     private var mic: MicrophoneInput?
@@ -82,6 +88,7 @@ final class Recorder: ObservableObject {
 
     func installDictationShortcut() {
         installCaptureShortcut()
+        installBookmarkShortcut()
         // Try the saved choice first, then fall back for this launch if it is unavailable.
         let preferred = dictationKey
         if !registerDictationKey(preferred),
@@ -100,6 +107,58 @@ final class Recorder: ObservableObject {
             captureShortcutProblem = nil
         } catch {
             captureShortcutProblem = error.localizedDescription
+        }
+    }
+
+    func installBookmarkShortcut() {
+        guard bookmarkShortcut == nil else { return }
+        do {
+            bookmarkShortcut = try BookmarkShortcut { [weak self] in
+                self?.handleBookmarkHotkey()
+            }
+            bookmarkShortcutProblem = nil
+        } catch {
+            bookmarkShortcutProblem = error.localizedDescription
+        }
+    }
+
+    func handleBookmarkHotkey() {
+        guard phase == .recording else {
+            log.info("Bookmark hotkey pressed while not recording")
+            return
+        }
+        _ = addBookmark()
+    }
+
+    @discardableResult
+    func addBookmark(label: String? = nil) -> SessionBookmark? {
+        guard phase == .recording else { return nil }
+        let currentSeconds = Double(elapsed.components.seconds) + Double(elapsed.components.attoseconds) / 1e18
+        let bookmark = SessionBookmark(timestamp: currentSeconds, label: label)
+        activeBookmarks.append(bookmark)
+        log.info("Added bookmark at \(bookmark.formattedTimestamp)")
+
+        if let folder {
+            saveBookmarks(to: folder)
+        }
+
+        BookmarkHUDController.shared.show(timestamp: bookmark.formattedTimestamp, label: label)
+        postVoiceOverAnnouncement("Moment bookmarked at \(bookmark.formattedTimestamp)")
+        return bookmark
+    }
+
+    private func saveBookmarks(to sessionFolder: URL) {
+        do {
+            try FileManager.default.createDirectory(at: sessionFolder, withIntermediateDirectories: true)
+            let jsonURL = sessionFolder.appendingPathComponent("bookmarks.json")
+            let encoder = JSONEncoder()
+            encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
+            encoder.dateEncodingStrategy = .iso8601
+            let data = try encoder.encode(activeBookmarks)
+            try data.write(to: jsonURL, options: .atomic)
+            log.info("Bookmarks saved to \(sessionFolder.lastPathComponent, privacy: .public)")
+        } catch {
+            log.error("Failed to save bookmarks.json: \(error.localizedDescription)")
         }
     }
 
@@ -270,6 +329,10 @@ final class Recorder: ObservableObject {
                 }
                 let folder = try makeSessionFolder()
                 self.folder = folder
+                activeBookmarks = []
+                if !dictation {
+                    scratchpadModel.startSession(folder: folder)
+                }
                 transcriptLibrary.busySession = folder
                 if !dictation {
                     let systemURL = RecordingTrack.system.audioURL(in: folder)
@@ -339,6 +402,7 @@ final class Recorder: ObservableObject {
         cancelMonitor.stop()
         dictationOverlay.hide()
         captureShortcut = nil
+        bookmarkShortcut = nil
         switch phase {
         case .ready:
             NSApp.terminate(nil)
@@ -488,6 +552,9 @@ final class Recorder: ObservableObject {
                 micReading = mic?.reading ?? TrackReading()
                 if isDictating { dictationOverlay.update(level: micReading.level, isStarting: false) }
                 elapsed = start.duration(to: .now)
+                if !isDictating {
+                    scratchpadModel.updateElapsed(Double(elapsed.components.seconds) + Double(elapsed.components.attoseconds) / 1e18)
+                }
                 if let error = systemReading.error ?? micReading.error {
                     phase = .stopping
                     Task { await finish(reason: error) }
@@ -515,9 +582,16 @@ final class Recorder: ObservableObject {
         var errors = [reason, micError, systemError].compactMap { $0 }
         var savedSession: URL?
         if let folder {
+            if !isDictating {
+                if !activeBookmarks.isEmpty {
+                    saveBookmarks(to: folder)
+                }
+                scratchpadModel.finishSession()
+            }
             do {
                 let files = try FileManager.default.contentsOfDirectory(atPath: folder.path)
-                if files.isEmpty {
+                let audioFiles = files.filter { $0.hasSuffix(".caf") }
+                if audioFiles.isEmpty {
                     try FileManager.default.removeItem(at: folder)
                     status = errors.isEmpty ? "No audio samples were saved." : nil
                 } else {

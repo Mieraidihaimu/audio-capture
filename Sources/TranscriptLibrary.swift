@@ -53,18 +53,38 @@ final class TranscriptLibrary: ObservableObject {
     @Published private(set) var problem: String?
     @Published private(set) var notice: String?
     @Published var busySession: URL?
+    @Published private(set) var isIndexing = false
     @Published private var starredIDs: Set<SavedTranscript.ID>
 
+    public let searchIndex: TranscriptSearchIndex
     private let recordings: URL
     private let defaults: UserDefaults
     private let importedSessionsKey = "AudioCapture.importedTranscriptSessions"
     private static let starredIDsKey = "AudioCapture.starredTranscriptIDs"
     private var contentCache: [URL: String] = [:]
 
-    init(recordings: URL, defaults: UserDefaults = .standard) {
+    init(recordings: URL, defaults: UserDefaults = .standard, searchIndex: TranscriptSearchIndex? = nil) {
         self.recordings = recordings
         self.defaults = defaults
+        self.searchIndex = searchIndex ?? TranscriptSearchIndex(databaseURL: Self.defaultSearchDatabaseURL(recordings: recordings))
         starredIDs = Set(defaults.stringArray(forKey: Self.starredIDsKey) ?? [])
+        startIndexing()
+    }
+
+    public static func defaultSearchDatabaseURL(recordings: URL) -> URL {
+        recordings.deletingLastPathComponent().appendingPathComponent("SearchIndex.sqlite3")
+    }
+
+    func startIndexing() {
+        isIndexing = true
+        let recordingsFolder = recordings
+        let imported = (defaults.stringArray(forKey: importedSessionsKey) ?? []).map { URL(fileURLWithPath: $0) }
+        Task { [weak self, searchIndex] in
+            await searchIndex.indexLibrary(recordingsFolder: recordingsFolder, importedSessions: imported)
+            await MainActor.run { [weak self] in
+                self?.isIndexing = false
+            }
+        }
     }
 
     func transcripts(matching filter: TranscriptFilter) -> [SavedTranscript] {
@@ -117,13 +137,16 @@ final class TranscriptLibrary: ObservableObject {
         let session = Self.normalizedDirectory(session)
         let hasTranscript = RecordingTrack.allCases.contains {
             FileManager.default.fileExists(atPath: $0.transcriptURL(in: session).path)
-        }
+        } || FileManager.default.fileExists(atPath: session.appendingPathComponent("notes.txt").path)
         if hasTranscript, session.deletingLastPathComponent() != Self.normalizedDirectory(recordings) {
             var paths = defaults.stringArray(forKey: importedSessionsKey) ?? []
             if !paths.contains(session.path) {
                 paths.append(session.path)
                 defaults.set(paths, forKey: importedSessionsKey)
             }
+        }
+        Task { [searchIndex] in
+            await searchIndex.indexSession(url: session)
         }
         reload()
     }
@@ -151,12 +174,22 @@ final class TranscriptLibrary: ObservableObject {
                         source: track.title, preview: preview(of: url)
                     ))
                 }
+                let notesURL = session.appendingPathComponent("notes.txt")
+                if let values = try? notesURL.resourceValues(
+                    forKeys: [.isRegularFileKey, .contentModificationDateKey]
+                ), values.isRegularFile == true {
+                    found.append(SavedTranscript(
+                        url: notesURL, date: values.contentModificationDate ?? .distantPast,
+                        source: "Notes", preview: preview(of: notesURL)
+                    ))
+                }
             }
             entries = found.sorted {
                 $0.date == $1.date ? $0.id < $1.id : $0.date > $1.date
             }
             log.info("Transcript library reloaded: \(self.entries.count) transcript(s)")
             problem = nil
+            startIndexing()
         } catch {
             log.error("Failed to load transcripts: \(error.localizedDescription)")
             problem = "Could not load transcripts. \(error.localizedDescription)"
@@ -197,6 +230,21 @@ final class TranscriptLibrary: ObservableObject {
         problem = nil
         notice = "Transcript saved."
         log.info("Saved transcript to \(entry.url.path)")
+
+        Task { [searchIndex] in
+            let track = entry.url.deletingPathExtension().lastPathComponent
+            await searchIndex.indexDocument(
+                fileURL: entry.url,
+                sessionURL: entry.session,
+                sourceTitle: entry.source,
+                trackType: track,
+                content: content
+            )
+        }
+    }
+
+    func search(query: String, mode: SearchMode = .hybrid, limit: Int = 100) async -> [SearchResultDocument] {
+        await searchIndex.search(query: query, mode: mode, limit: limit)
     }
 
     func matchesSearch(_ entry: SavedTranscript, query: String) -> Bool {
@@ -363,6 +411,9 @@ final class TranscriptLibrary: ObservableObject {
         contentCache.removeValue(forKey: entry.url)
         var trashed: NSURL?
         try FileManager.default.trashItem(at: entry.url, resultingItemURL: &trashed)
+        Task { [searchIndex] in
+            await searchIndex.removeDocument(url: entry.url)
+        }
         return trashed as URL?
     }
 

@@ -77,15 +77,16 @@ fi
 
 xcrun lipo -create "$scratch/AudioCapture-arm64" "$scratch/AudioCapture-x86_64" \
     -output "$bundle/Contents/MacOS/AudioCapture"
+install_name_tool -add_rpath "@executable_path/../Frameworks" "$bundle/Contents/MacOS/AudioCapture"
 
 sign_identity="${DEVELOPER_ID_APPLICATION:--}"
-sign_args=(--sign "$sign_identity" --options runtime)
+sign_args=(--force --sign "$sign_identity" --options runtime)
 if [[ "$sign_identity" != "-" ]]; then
     sign_args+=(--timestamp)
 fi
 
 if [[ -d "$bundle/Contents/Frameworks/Sparkle.framework" ]]; then
-    codesign "${sign_args[@]}" "$bundle/Contents/Frameworks/Sparkle.framework"
+    codesign "${sign_args[@]}" --deep "$bundle/Contents/Frameworks/Sparkle.framework"
 fi
 
 codesign "${sign_args[@]}" --entitlements "$source_dir/AudioCapture.entitlements" "$bundle"

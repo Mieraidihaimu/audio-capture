@@ -1,4 +1,5 @@
 import AppKit
+import AVFoundation
 import os
 import UniformTypeIdentifiers
 
@@ -326,6 +327,127 @@ final class TranscriptLibrary: ObservableObject {
         }
     }
 
+    func exportSRT(_ entry: SavedTranscript) {
+        do {
+            let srt = Self.srtContent(from: try content(of: entry))
+            let defaultName = "\(entry.session.lastPathComponent)-\(entry.url.deletingPathExtension().lastPathComponent).srt"
+            let srtType = UTType(filenameExtension: "srt") ?? .plainText
+            saveFile(suggestedName: defaultName, contentType: srtType, contents: srt)
+        } catch {
+            problem = "Could not prepare SRT export: \(error.localizedDescription)"
+        }
+    }
+
+    func exportVTT(_ entry: SavedTranscript) {
+        do {
+            let vtt = Self.vttContent(from: try content(of: entry))
+            let defaultName = "\(entry.session.lastPathComponent)-\(entry.url.deletingPathExtension().lastPathComponent).vtt"
+            let vttType = UTType(filenameExtension: "vtt") ?? .plainText
+            saveFile(suggestedName: defaultName, contentType: vttType, contents: vtt)
+        } catch {
+            problem = "Could not prepare WebVTT export: \(error.localizedDescription)"
+        }
+    }
+
+    func hasMultipleTracks(in session: URL) -> Bool {
+        let sys = RecordingTrack.system.transcriptURL(in: session)
+        let mic = RecordingTrack.microphone.transcriptURL(in: session)
+        return FileManager.default.fileExists(atPath: sys.path)
+            && FileManager.default.fileExists(atPath: mic.path)
+    }
+
+    func copyMergedTimeline(for session: URL, to pasteboard: NSPasteboard = .general) {
+        let timeline = mergedTimelineText(for: session)
+        guard !timeline.isEmpty else {
+            problem = "No transcript text found to merge."
+            return
+        }
+        pasteboard.clearContents()
+        guard pasteboard.setString(timeline, forType: .string) else {
+            problem = "The clipboard could not be updated."
+            return
+        }
+        problem = nil
+        notice = "Merged session timeline copied."
+    }
+
+    func exportMergedMarkdown(for entry: SavedTranscript) {
+        let timeline = mergedTimelineText(for: entry.session)
+        guard !timeline.isEmpty else {
+            problem = "No transcript text found to merge."
+            return
+        }
+        let formatter = DateFormatter()
+        formatter.dateStyle = .medium
+        formatter.timeStyle = .short
+        let md = """
+        # Session Transcript (Merged)
+
+        - **Date:** \(formatter.string(from: entry.date))
+        - **Session:** \(entry.session.lastPathComponent)
+
+        ---
+
+        \(timeline)
+        """
+        let defaultName = "\(entry.session.lastPathComponent)-merged.md"
+        let mdType = UTType(filenameExtension: "md") ?? .plainText
+        saveFile(suggestedName: defaultName, contentType: mdType, contents: md)
+    }
+
+    private func mergedTimelineText(for session: URL) -> String {
+        let sysURL = RecordingTrack.system.transcriptURL(in: session)
+        let micURL = RecordingTrack.microphone.transcriptURL(in: session)
+        let sysRaw = try? String(contentsOf: sysURL, encoding: .utf8)
+        let micRaw = try? String(contentsOf: micURL, encoding: .utf8)
+        return Self.mergedTimeline(systemRaw: sysRaw, microphoneRaw: micRaw)
+    }
+
+    func exportAudioM4A(_ entry: SavedTranscript) {
+        let trackName = entry.url.deletingPathExtension().lastPathComponent
+        let preferredCAF = entry.session.appendingPathComponent("\(trackName).caf")
+        let fallbackCAF = RecordingTrack.allCases
+            .map { $0.audioURL(in: entry.session) }
+            .first { FileManager.default.fileExists(atPath: $0.path) }
+        let sourceAudio = FileManager.default.fileExists(atPath: preferredCAF.path) ? preferredCAF : fallbackCAF
+        guard let sourceAudio else {
+            problem = "No audio recording found in this session."
+            return
+        }
+
+        let panel = NSSavePanel()
+        panel.title = "Export Audio as M4A"
+        panel.canCreateDirectories = true
+        panel.nameFieldStringValue = "\(entry.session.lastPathComponent)-\(sourceAudio.deletingPathExtension().lastPathComponent).m4a"
+        panel.allowedContentTypes = [.mpeg4Audio]
+        NSApp.activate()
+        panel.begin { [weak self] response in
+            Task { @MainActor [weak self] in
+                guard let self, response == .OK, let targetURL = panel.url else { return }
+                await self.convertCAFToM4A(source: sourceAudio, destination: targetURL)
+            }
+        }
+    }
+
+    private func convertCAFToM4A(source: URL, destination: URL) async {
+        try? FileManager.default.removeItem(at: destination)
+        let asset = AVURLAsset(url: source)
+        guard let session = AVAssetExportSession(asset: asset, presetName: AVAssetExportPresetAppleM4A) else {
+            problem = "Could not initialize M4A audio exporter."
+            return
+        }
+        notice = "Exporting M4A audio…"
+        do {
+            try await session.export(to: destination, as: .m4a)
+            problem = nil
+            notice = "Exported audio to \(destination.lastPathComponent)."
+            log.info("Audio exported to \(destination.path)")
+        } catch {
+            problem = "Failed to export M4A audio: \(error.localizedDescription)"
+            log.error("Failed to export M4A audio: \(error.localizedDescription)")
+        }
+    }
+
     private func saveFile(suggestedName: String, contentType: UTType, contents: String) {
         let panel = NSSavePanel()
         panel.title = "Export Transcript"
@@ -425,6 +547,108 @@ final class TranscriptLibrary: ObservableObject {
         text.replacingOccurrences(
             of: #"(?m)^\[(?:\d+:)?\d{2}:\d{2}(?:[.,]\d+)?\][ \t]*"#, with: "", options: .regularExpression
         ).trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    // MARK: - Subtitle & Unified Timeline Formatters
+
+    struct TranscriptCue: Equatable {
+        let startSeconds: TimeInterval
+        let speaker: String?
+        let text: String
+    }
+
+    static func parseCues(from raw: String, speaker: String? = nil) -> [TranscriptCue] {
+        var cues: [TranscriptCue] = []
+        var lastTimestamp: TimeInterval = 0
+        let lines = raw.components(separatedBy: .newlines)
+        let regex = try? NSRegularExpression(pattern: #"^\[(\d{2}):(\d{2}):(\d{2})\]\s*(.*)$"#)
+
+        for rawLine in lines {
+            let line = rawLine.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !line.isEmpty, line != "No speech detected." else { continue }
+            let nsRange = NSRange(line.startIndex..<line.endIndex, in: line)
+            if let match = regex?.firstMatch(in: line, range: nsRange),
+               let hRange = Range(match.range(at: 1), in: line),
+               let mRange = Range(match.range(at: 2), in: line),
+               let sRange = Range(match.range(at: 3), in: line),
+               let textRange = Range(match.range(at: 4), in: line) {
+                let hours = Double(line[hRange]) ?? 0
+                let mins = Double(line[mRange]) ?? 0
+                let secs = Double(line[sRange]) ?? 0
+                let start = hours * 3600 + mins * 60 + secs
+                lastTimestamp = start
+                let text = String(line[textRange]).trimmingCharacters(in: .whitespaces)
+                if !text.isEmpty {
+                    cues.append(TranscriptCue(startSeconds: start, speaker: speaker, text: text))
+                }
+            } else {
+                cues.append(TranscriptCue(startSeconds: lastTimestamp, speaker: speaker, text: line))
+            }
+        }
+        return cues
+    }
+
+    static func srtContent(from raw: String) -> String {
+        let cues = parseCues(from: raw)
+        guard !cues.isEmpty else { return "" }
+        return cues.enumerated().map { index, cue in
+            let end = index + 1 < cues.count
+                ? max(cue.startSeconds + 0.5, cues[index + 1].startSeconds)
+                : cue.startSeconds + 5.0
+            return "\(index + 1)\n\(formatSubtitleTime(cue.startSeconds, separator: ",")) --> \(formatSubtitleTime(end, separator: ","))\n\(cue.text)"
+        }.joined(separator: "\n\n") + "\n"
+    }
+
+    static func vttContent(from raw: String) -> String {
+        let cues = parseCues(from: raw)
+        guard !cues.isEmpty else { return "WEBVTT\n" }
+        let body = cues.enumerated().map { index, cue in
+            let end = index + 1 < cues.count
+                ? max(cue.startSeconds + 0.5, cues[index + 1].startSeconds)
+                : cue.startSeconds + 5.0
+            return "\(formatSubtitleTime(cue.startSeconds, separator: ".")) --> \(formatSubtitleTime(end, separator: "."))\n\(cue.text)"
+        }.joined(separator: "\n\n")
+        return "WEBVTT\n\n\(body)\n"
+    }
+
+    static func mergedTimeline(systemRaw: String?, microphoneRaw: String?) -> String {
+        var allCues: [TranscriptCue] = []
+        if let systemRaw {
+            allCues.append(contentsOf: parseCues(from: systemRaw, speaker: "System"))
+        }
+        if let microphoneRaw {
+            allCues.append(contentsOf: parseCues(from: microphoneRaw, speaker: "You"))
+        }
+        let sorted = allCues.enumerated().sorted { lhs, rhs in
+            if lhs.element.startSeconds != rhs.element.startSeconds {
+                return lhs.element.startSeconds < rhs.element.startSeconds
+            }
+            return lhs.offset < rhs.offset
+        }.map(\.element)
+
+        return sorted.map { cue in
+            let stamp = formatHMS(cue.startSeconds)
+            if let speaker = cue.speaker {
+                return "[\(stamp)] **\(speaker):** \(cue.text)"
+            }
+            return "[\(stamp)] \(cue.text)"
+        }.joined(separator: "\n")
+    }
+
+    private static func formatHMS(_ seconds: TimeInterval) -> String {
+        let total = Int(max(0, seconds))
+        return String(format: "%02d:%02d:%02d", total / 3600, (total / 60) % 60, total % 60)
+    }
+
+    private static func formatSubtitleTime(_ seconds: TimeInterval, separator: String) -> String {
+        let clamped = max(0, seconds)
+        let totalMillis = Int((clamped * 1000).rounded())
+        let millis = totalMillis % 1000
+        let totalSeconds = totalMillis / 1000
+        let secs = totalSeconds % 60
+        let mins = (totalSeconds / 60) % 60
+        let hours = totalSeconds / 3600
+        return String(format: "%02d:%02d:%02d%@%03d", hours, mins, secs, separator, millis)
     }
 
     private static func normalizedDirectory(_ url: URL) -> URL {

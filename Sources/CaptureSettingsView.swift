@@ -25,6 +25,17 @@ struct CaptureSettingsView: View {
 
                 Toggle("Include microphone", isOn: $recorder.includeMic)
                 Toggle("Transcribe after recording", isOn: $recorder.autoTranscribe)
+
+                Picker("Transcription model", selection: $recorder.whisperModel) {
+                    ForEach(WhisperModelChoice.allCases) { model in
+                        Text(model.displayName).tag(model)
+                    }
+                }
+                if !recorder.whisperModel.isBundled {
+                    Text("Larger models download once on first use and require an internet connection the first time.")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
             }
             .disabled(recorder.phase != .ready)
 
@@ -38,6 +49,9 @@ struct CaptureSettingsView: View {
                     }
                 }
                 .disabled(recorder.phase != .ready)
+
+                Toggle("Auto-paste into active app", isOn: $recorder.autoPasteDictation)
+                    .help("Automatically paste dictated text via ⌘V and restore your previous clipboard.")
                 if let problem = recorder.shortcutProblem {
                     Label(problem, systemImage: "exclamationmark.triangle")
                         .font(.caption)
@@ -113,6 +127,19 @@ struct CaptureSettingsView: View {
                 Text("System Permissions")
             } footer: {
                 Text("Open macOS System Settings to manage permissions required for recording and dictation shortcuts.")
+            }
+
+            Section {
+                Text("Available in Apple Shortcuts: Start Audio Recording, Stop Audio Recording, Toggle Dictation, and Get Latest Transcript.")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                Button("Open Shortcuts App") {
+                    if let url = URL(string: "shortcuts://") {
+                        NSWorkspace.shared.open(url)
+                    }
+                }
+            } header: {
+                Text("Automation & Shortcuts")
             }
 
             Section("Updates") {

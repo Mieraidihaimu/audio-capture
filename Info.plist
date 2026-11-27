@@ -33,6 +33,6 @@
     <key>NSScreenCaptureUsageDescription</key>
     <string>Audio Capture uses ScreenCaptureKit to receive system audio for your recording.</string>
     <key>SUFeedURL</key>
-    <string>https://example.com/appcast.xml</string>
+    <string>https://raw.githubusercontent.com/Mieraidihaimu/audio-capture/main/appcast.xml</string>
 </dict>
 </plist>

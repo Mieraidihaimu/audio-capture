@@ -30,6 +30,12 @@ final class Recorder: ObservableObject {
     @Published var autoTranscribe: Bool {
         didSet { UserDefaults.standard.set(autoTranscribe, forKey: "transcribeAfterRecording") }
     }
+    @Published var autoPasteDictation: Bool {
+        didSet { UserDefaults.standard.set(autoPasteDictation, forKey: "autoPasteDictation") }
+    }
+    @Published var whisperModel: WhisperModelChoice {
+        didSet { UserDefaults.standard.set(whisperModel.rawValue, forKey: "whisperModel") }
+    }
 
     @Published private(set) var phase = Phase.ready
     @Published private(set) var apps: [AudioApplication] = []
@@ -82,6 +88,9 @@ final class Recorder: ObservableObject {
         source = defaults.string(forKey: "captureSource").flatMap(CaptureSource.init(rawValue:)) ?? .system
         includeMic = defaults.object(forKey: "includeMicrophone") as? Bool ?? true
         autoTranscribe = defaults.object(forKey: "transcribeAfterRecording") as? Bool ?? true
+        autoPasteDictation = defaults.object(forKey: "autoPasteDictation") as? Bool ?? true
+        whisperModel = defaults.string(forKey: "whisperModel").flatMap(WhisperModelChoice.init(rawValue:))
+            ?? .bundledBase
         dictationKey = defaults.string(forKey: Self.dictationKeyPreference).flatMap(DictationKey.init(rawValue:))
             ?? .optionSpace
     }
@@ -485,7 +494,7 @@ final class Recorder: ObservableObject {
                 }
             }
             do {
-                let summary = try await transcriber.transcribe(session: session) { [weak self] stage in
+                let summary = try await transcriber.transcribe(session: session, modelChoice: whisperModel) { [weak self] stage in
                     if self?.transcription?.isCancelled == false {
                         self?.transcriptionStage = stage
                         if self?.isDictating == true {
@@ -631,11 +640,18 @@ final class Recorder: ObservableObject {
 
     private func insertDictationText(_ speech: String) async {
         let pasteboard = NSPasteboard.general
-        let savedClipboard = snapshotClipboard()
+        let savedClipboard = autoPasteDictation ? snapshotClipboard() : []
 
         pasteboard.clearContents()
         guard pasteboard.setString(speech, forType: .string) else {
             transcriptionProblem = "Transcript saved. Could not copy it to the clipboard."
+            return
+        }
+
+        if !autoPasteDictation {
+            status = "Dictation copied to clipboard."
+            NSHapticFeedbackManager.defaultPerformer.perform(.alignment, performanceTime: .now)
+            postVoiceOverAnnouncement("Dictation copied to clipboard")
             return
         }
 

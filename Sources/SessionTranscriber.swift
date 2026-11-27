@@ -30,9 +30,30 @@ struct TranscriptionSummary {
     var microphoneText: String?
 }
 
+enum WhisperModelChoice: String, CaseIterable, Identifiable {
+    case bundledBase = "openai_whisper-base"
+    case small = "openai_whisper-small"
+    case distilLargeV3 = "distil-whisper_distil-large-v3"
+    case largeV3Turbo = "openai_whisper-large-v3-turbo"
+
+    var id: String { rawValue }
+
+    var displayName: String {
+        switch self {
+        case .bundledBase: "Whisper Base (Bundled · Offline)"
+        case .small: "Whisper Small (~500 MB)"
+        case .distilLargeV3: "Distil Large v3 (~600 MB)"
+        case .largeV3Turbo: "Whisper Large v3 Turbo (~1.5 GB)"
+        }
+    }
+
+    var isBundled: Bool { self == .bundledBase }
+}
+
 actor SessionTranscriber {
     private let resources: URL?
     private var pipeline: WhisperKit?
+    private var loadedModelChoice: WhisperModelChoice?
 
     init(resources: URL? = Bundle.main.resourceURL?.appending(path: "WhisperKit")) {
         self.resources = resources
@@ -40,6 +61,7 @@ actor SessionTranscriber {
 
     func transcribe(
         session: URL,
+        modelChoice: WhisperModelChoice = .bundledBase,
         progress: @MainActor @Sendable (String) -> Void
     ) async throws -> TranscriptionSummary {
         let tracks = RecordingTrack.allCases.filter { track in
@@ -55,9 +77,9 @@ actor SessionTranscriber {
             return TranscriptionSummary()
         }
 
-        log.info("Starting transcription for \(session.lastPathComponent) (\(pending.count) track(s) pending)")
-        await progress("Preparing Whisper Base model…")
-        let pipeline = try await prepareModel()
+        log.info("Starting transcription for \(session.lastPathComponent) (\(pending.count) track(s) pending, model=\(modelChoice.rawValue))")
+        await progress(modelChoice.isBundled ? "Preparing Whisper Base model…" : "Preparing \(modelChoice.displayName)…")
+        let pipeline = try await prepareModel(choice: modelChoice)
         let inputOptions = AudioInputOptions(audioLoadingMode: .incremental)
         let decodingOptions = DecodingOptions(
             detectLanguage: true,
@@ -105,20 +127,9 @@ actor SessionTranscriber {
         return summary
     }
 
-    private func prepareModel() async throws -> WhisperKit {
-        if let pipeline { return pipeline }
+    private func prepareModel(choice: WhisperModelChoice) async throws -> WhisperKit {
+        if let pipeline, loadedModelChoice == choice { return pipeline }
         try Task.checkCancellation()
-        guard let resources else {
-            throw CaptureError("Whisper Base files are missing. Extract a fresh copy of Audio Capture.")
-        }
-        let modelFolder = resources.appending(path: "models/argmaxinc/whisperkit-coreml/openai_whisper-base")
-        let tokenizerFolder = resources.appending(path: "models/openai/whisper-base")
-        let tokenizerFiles = ["tokenizer.json", "tokenizer_config.json"]
-        guard tokenizerFiles.allSatisfy({
-            FileManager.default.fileExists(atPath: tokenizerFolder.appending(path: $0).path)
-        }) else {
-            throw CaptureError("Whisper Base tokenizer files are missing. Extract a fresh copy of Audio Capture.")
-        }
 
         #if arch(x86_64)
         let compute = ModelComputeOptions(melCompute: .cpuOnly, audioEncoderCompute: .cpuOnly,
@@ -127,24 +138,59 @@ actor SessionTranscriber {
         let compute = ModelComputeOptions()
         #endif
 
-        do {
-            log.info("Loading WhisperKit model from \(modelFolder.lastPathComponent)...")
-            let loaded = try await WhisperKit(WhisperKitConfig(
-                modelFolder: modelFolder.path,
-                tokenizerFolder: tokenizerFolder,
-                computeOptions: compute,
-                verbose: false,
-                load: true,
-                download: false
-            ))
-            try Task.checkCancellation()
-            pipeline = loaded
-            log.info("WhisperKit model ready")
-            return loaded
-        } catch {
-            try Task.checkCancellation()
-            log.error("WhisperKit model loading failed: \(error.localizedDescription)")
-            throw CaptureError("Could not load the bundled Whisper Base files. \(error.localizedDescription)")
+        if choice.isBundled {
+            guard let resources else {
+                throw CaptureError("Whisper Base files are missing. Extract a fresh copy of Audio Capture.")
+            }
+            let modelFolder = resources.appending(path: "models/argmaxinc/whisperkit-coreml/openai_whisper-base")
+            let tokenizerFolder = resources.appending(path: "models/openai/whisper-base")
+            let tokenizerFiles = ["tokenizer.json", "tokenizer_config.json"]
+            guard tokenizerFiles.allSatisfy({
+                FileManager.default.fileExists(atPath: tokenizerFolder.appending(path: $0).path)
+            }) else {
+                throw CaptureError("Whisper Base tokenizer files are missing. Extract a fresh copy of Audio Capture.")
+            }
+
+            do {
+                log.info("Loading WhisperKit model from \(modelFolder.lastPathComponent)...")
+                let loaded = try await WhisperKit(WhisperKitConfig(
+                    modelFolder: modelFolder.path,
+                    tokenizerFolder: tokenizerFolder,
+                    computeOptions: compute,
+                    verbose: false,
+                    load: true,
+                    download: false
+                ))
+                try Task.checkCancellation()
+                pipeline = loaded
+                loadedModelChoice = choice
+                log.info("WhisperKit model ready")
+                return loaded
+            } catch {
+                try Task.checkCancellation()
+                log.error("WhisperKit model loading failed: \(error.localizedDescription)")
+                throw CaptureError("Could not load the bundled Whisper Base files. \(error.localizedDescription)")
+            }
+        } else {
+            do {
+                log.info("Loading/downloading WhisperKit model \(choice.rawValue)...")
+                let loaded = try await WhisperKit(WhisperKitConfig(
+                    model: choice.rawValue,
+                    computeOptions: compute,
+                    verbose: false,
+                    load: true,
+                    download: true
+                ))
+                try Task.checkCancellation()
+                pipeline = loaded
+                loadedModelChoice = choice
+                log.info("WhisperKit model \(choice.rawValue) ready")
+                return loaded
+            } catch {
+                try Task.checkCancellation()
+                log.error("WhisperKit model \(choice.rawValue) loading failed: \(error.localizedDescription)")
+                throw CaptureError("Could not load \(choice.displayName). Check your internet connection or switch to Whisper Base (Bundled). \(error.localizedDescription)")
+            }
         }
     }
 

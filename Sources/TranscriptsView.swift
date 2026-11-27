@@ -67,9 +67,18 @@ struct TranscriptsView: View {
                 .contextMenu {
                     Button("Copy Text") { library.copy(entry) }
                     Button("Copy with Timestamps") { library.copyWithTimestamps(entry) }
+                    if library.hasMultipleTracks(in: entry.session) {
+                        Button("Copy Merged Session Timeline") { library.copyMergedTimeline(for: entry.session) }
+                    }
                     Divider()
                     Button("Export as Plain Text (.txt)…") { library.exportPlainText(entry) }
                     Button("Export as Markdown (.md)…") { library.exportMarkdown(entry) }
+                    Button("Export as SubRip (.srt)…") { library.exportSRT(entry) }
+                    Button("Export as WebVTT (.vtt)…") { library.exportVTT(entry) }
+                    if library.hasMultipleTracks(in: entry.session) {
+                        Button("Export Merged Session (.md)…") { library.exportMergedMarkdown(for: entry) }
+                    }
+                    Button("Export Audio as M4A (.m4a)…") { library.exportAudioM4A(entry) }
                     Divider()
                     Button("Show in Finder") { library.reveal(entry) }
                     Divider()
@@ -153,12 +162,32 @@ struct TranscriptsView: View {
                         Button("Export as Markdown (.md)…") {
                             library.exportMarkdown(selected)
                         }
+                        Button("Export as SubRip (.srt)…") {
+                            library.exportSRT(selected)
+                        }
+                        Button("Export as WebVTT (.vtt)…") {
+                            library.exportVTT(selected)
+                        }
+                        if library.hasMultipleTracks(in: selected.session) {
+                            Button("Export Merged Session (.md)…") {
+                                library.exportMergedMarkdown(for: selected)
+                            }
+                        }
+                        Divider()
+                        Button("Export Audio as M4A (.m4a)…") {
+                            library.exportAudioM4A(selected)
+                        }
                         Divider()
                         Button("Copy with Timestamps") {
                             library.copyWithTimestamps(selected)
                         }
                         Button("Copy Plain Text") {
                             library.copy(selected)
+                        }
+                        if library.hasMultipleTracks(in: selected.session) {
+                            Button("Copy Merged Session Timeline") {
+                                library.copyMergedTimeline(for: selected.session)
+                            }
                         }
                     } label: {
                         Label("Export…", systemImage: "square.and.arrow.up")

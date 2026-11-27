@@ -1,64 +1,108 @@
 # Audio Capture
 
-A native menu bar recorder with WhisperKit transcription for **macOS Tahoe 26 or later**, built for Apple silicon and Intel. The app uses Apple's audio APIs directly and saves recordings locally. Capture starts from the menu when you click **Start Recording**.
+**Native macOS menu bar audio recorder & 100% local WhisperKit transcription — no cloud, no bots, no subscriptions.**
 
-## Try it
+[![Latest Release](https://img.shields.io/github/v/release/Mieraidihaimu/audio-capture?style=flat-square)](https://github.com/Mieraidihaimu/audio-capture/releases/latest)
+[![macOS 26+](https://img.shields.io/badge/macOS-Tahoe%2026%2B-blue?style=flat-square&logo=apple)](https://github.com/Mieraidihaimu/audio-capture)
+[![Swift 6.2](https://img.shields.io/badge/Swift-6.2-orange?style=flat-square&logo=swift)](https://swift.org)
+[![License: MIT](https://img.shields.io/badge/License-MIT-green?style=flat-square)](LICENSE)
 
-1. Unzip the app, open **Audio Capture.app**, and click the waveform icon in the menu bar.
-2. Audio Capture defaults to **All output · Core Audio** with **Include microphone** enabled. Use the gear icon to change either setting.
+Audio Capture uses Apple's native Core Audio process taps and ScreenCaptureKit to record system or per-app audio alongside your microphone, then transcribes everything locally on your Mac with Core ML.
 
-   | Source | What it captures | macOS permission |
-   | --- | --- | --- |
-   | Selected app | Output from the chosen app's Core Audio processes. Play audio in the app first, click refresh, and select it. | System Audio Recording |
-   | All output · Core Audio | System-wide playback through a private process tap. | System Audio Recording |
-   | ScreenCaptureKit | System audio from a stream attached to the main display. The app registers only the audio output. | Screen & System Audio Recording |
+---
 
-3. Click **Start Recording** in the menu. Grant the applicable macOS permissions when prompted. Startup can wait for your response. Use the level meters to verify the sources while audio is playing and while you speak.
-4. Click **Stop Recording**. With **Transcribe after recording** on, WhisperKit starts once the audio files are saved. In **Settings → Library**, click **Show Last Session in Finder** to open the audio and transcript files.
+## Install
 
-**Show Recordings in Finder** opens `~/Library/Application Support/Audio Capture/Recordings`. Each session folder can contain `system.caf` and `microphone.caf`, both 32-bit floating-point PCM. The tracks retain their input sample rates. Their start times and clocks are independent, so align them manually if you mix them.
+### Download DMG
+Download the latest universal build (Apple Silicon & Intel) from [**GitHub Releases**](https://github.com/Mieraidihaimu/audio-capture/releases/latest), open the `.dmg`, and drag **Audio Capture.app** to **Applications**.
 
-Selected-app mode includes audio from all tabs and windows sharing the tapped processes. The tap can restore previously tapped processes by bundle ID when they relaunch. If the app starts an additional audio helper, play audio and refresh the list before starting a new session.
+### Homebrew Cask
+```sh
+brew install --cask https://raw.githubusercontent.com/Mieraidihaimu/audio-capture/main/Casks/audio-capture.rb
+```
 
-## Dictate from any app
+> [!NOTE]
+> If macOS Gatekeeper warns that an unsigned build cannot be opened, run:
+> ```sh
+> xattr -cr "/Applications/Audio Capture.app"
+> ```
 
-With Audio Capture running, hold **Option–Space** to record microphone dictation and release it to finish. If macOS can't register that shortcut, the app tries **Control–Shift–Space**. The menu shows the active shortcut, and you can change it under **Settings → Dictation**. A floating waveform appears in the center of the current display and responds to the microphone level. WhisperKit then transcribes the recording and copies plain text to your clipboard, ready for **Command–V**.
+---
 
-You can also click **Dictate** in the menu, then **Finish & Copy** to end that recording.
+## Why Audio Capture?
 
-Dictation requests microphone permission on first use. After granting access, hold the shortcut again to record. Dictation saves its audio and timestamped transcript in a session folder. Use the shortcut once the current recording or transcription finishes.
+- **Zero-bot meeting capture:** Records directly via Core Audio process taps and ScreenCaptureKit — no intrusive bot ever joins your Zoom, Meet, or Teams call.
+- **100% local & private:** Audio files and WhisperKit Core ML transcription never leave your Mac. Works offline from the first launch with the bundled Whisper Base model.
+- **Native & lightweight:** Written in Swift and SwiftUI as a universal binary for macOS Tahoe 26+. Lives quietly in your menu bar.
+- **Open source (MIT):** Inspect every line of audio capture, storage, and transcription code.
 
-## Browse transcripts
+---
 
-Open the menu bar panel to see the three most recent transcripts. Click a preview to read the full transcript, use the copy button to copy plain text, or click the star to mark a transcript for later. The filter shows **All**, **Starred**, or **Unstarred** transcripts.
+## Key Features
 
-**Open Library** opens the full list. Use **Trash Unstarred…** to move unstarred transcripts from the library to the macOS Trash after confirming the count. The app keeps starred transcripts and audio recordings, and skips sessions that are recording or transcribing.
+### 1. Flexible System & Mic Recording
+Click the waveform icon in the menu bar and choose **Start Recording** (or press the global capture shortcut):
 
-The browser discovers earlier transcripts in the Recordings folder and remembers sessions imported through **Transcribe a Session…**. Use **Refresh** to pick up changes made in Finder.
+| Source | What it captures | macOS permission |
+| --- | --- | --- |
+| **All output · Core Audio** | System-wide playback through a private process tap (default). | System Audio Recording |
+| **Selected app** | Output from a specific app's Core Audio processes. | System Audio Recording |
+| **ScreenCaptureKit** | System audio from a stream attached to the main display. | Screen & System Audio Recording |
 
-## Speech to text
+- Optionally enable **Include microphone** to record your voice onto a separate local track (`microphone.caf` alongside `system.caf`, 32-bit float PCM).
+- An interactive **Setup Guide** (`OnboardingView`) checks live macOS permission status and deep-links straight to System Settings.
 
-Transcription runs locally after capture and detects the spoken language. The app includes the multilingual Whisper Base model and tokenizer. Transcription works offline from the first run. Audio stays on this Mac. [Argmax Whisper Base model files](https://huggingface.co/argmaxinc/whisperkit-coreml/tree/main/openai_whisper-base)
+### 2. Push-to-Talk Dictation Anywhere
+- Hold **Option–Space** (or **Control–Shift–Space**) from any app to dictate, and release to transcribe.
+- A floating waveform overlay responds to your mic level, transcribes locally with WhisperKit, copies the text to your clipboard, and optionally **auto-pastes (`⌘V`)** into the active app while restoring your previous clipboard.
 
-Each track gets its own UTF-8 transcript, `system.txt` or `microphone.txt`. Timestamps are measured from the start of that track. The system track can include several speakers.
+### 3. Searchable Library, Unified Timeline & Exports
+- **Full-text search (SQLite FTS5):** Instantly search across all transcripts in the Library window.
+- **Merged Session Timeline:** When both system and microphone tracks exist, copy or export a single chronological, speaker-labeled Markdown timeline (`System:` vs `You:`).
+- **Multiple export formats:** Plain Text (`.txt`), Markdown (`.md`), SubRip (`.srt`), WebVTT (`.vtt`), and compressed **M4A (`.m4a`)** audio.
+- **Live Scratchpad & Bookmarks:** Take timestamped notes or drop `⌘⇧M` bookmarks while recording, and play back audio directly inside the transcript detail view.
 
-Use **Transcribe a Session…** in **Settings → Library** to select an earlier recording folder or retry a session after an error. Existing transcripts are preserved. **Cancel** in the menu leaves audio and any completed transcript files in place. **Stop & Quit** in Settings saves audio for later transcription.
+### 4. Choice of Local WhisperKit Models
+- **Whisper Base** is bundled and SHA-256 verified inside the app for instant offline transcription.
+- Switch to larger Core ML models (**Whisper Small**, **Distil Large v3**, or **Whisper Large v3 Turbo**) in **Settings → Recording** when you want higher accuracy.
 
-## Build from source
+### 5. Apple Shortcuts & Automation
+Built-in `AppIntents` actions for Apple Shortcuts:
+- **Start Audio Recording**
+- **Stop Audio Recording**
+- **Toggle Dictation**
+- **Get Latest Transcript**
 
-Use Xcode 26 or later with the macOS SDK selected by `xcode-select`. The build resolves the pinned Swift packages and fetches the model files over the network. From this source folder, run:
+---
+
+## Storage & Privacy
+
+Recordings are saved locally in:
+```
+~/Library/Application Support/Audio Capture/Recordings/<session>/
+```
+Each session folder can contain `system.caf`, `microphone.caf`, `system.txt`, `microphone.txt`, `bookmarks.json`, and `scratchpad.json`. Audio never leaves your Mac.
+
+---
+
+## Build from Source
+
+Requires **macOS Tahoe 26+** and **Xcode 26+** (`xcode-select`).
 
 ```sh
+git clone https://github.com/Mieraidihaimu/audio-capture.git
+cd audio-capture
+swift test
 ./build.sh
 open "build/Audio Capture.app"
 ```
 
-The script builds a universal app, applies an ad hoc signature for local testing, and verifies the signature. It verifies the model files against SHA-256 checksums and includes them in the signed app. To reuse a previous WhisperKit download at build time, set `WHISPERKIT_CACHE_DIR` to the folder containing its `models` directory. To choose a different destination, pass a new path ending in `.app` as the first argument.
+`./build.sh` builds a universal (`arm64` + `x86_64`) binary, fetches and SHA-256-verifies the bundled Whisper Base model files, and signs the bundle. Set `WHISPERKIT_CACHE_DIR` to reuse an existing model cache, or run `./package-dmg.sh` to create a distributable `.dmg`.
 
-## Capture implementation
+See [CONTRIBUTING.md](CONTRIBUTING.md) for architecture notes and PR guidelines.
 
-- Core Audio process taps and private aggregate devices provide the selected-app and system-wide modes. Playback remains audible. [Apple's Core Audio tap sample](https://developer.apple.com/documentation/CoreAudio/capturing-system-audio-with-core-audio-taps)
-- ScreenCaptureKit provides the alternate system-audio mode and excludes Audio Capture's own audio. [Apple's ScreenCaptureKit audio documentation](https://developer.apple.com/documentation/screencapturekit/scstreamconfiguration/capturesaudio)
-- `AVAudioEngine` taps the default microphone. `ExtAudioFileWriteAsync` queues PCM writes, and stopping capture flushes the files.
+---
 
-- WhisperKit 1.1.1 loads the saved PCM audio and runs Whisper Base through Core ML. [Argmax file transcription documentation](https://app.argmaxinc.com/docs/examples/file-transcription)
+## License
+
+Released under the [MIT License](LICENSE).

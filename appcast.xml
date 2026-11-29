@@ -6,6 +6,14 @@
     <description>Most recent updates to Audio Capture.</description>
     <language>en</language>
     <item>
+      <title>Version 0.5.0</title>
+      <pubDate>Sun, 29 Nov 2026 21:58:00 +0000</pubDate>
+      <sparkle:version>6</sparkle:version>
+      <sparkle:shortVersionString>0.5.0</sparkle:shortVersionString>
+      <sparkle:minimumSystemVersion>26.0</sparkle:minimumSystemVersion>
+      <enclosure url="https://github.com/Mieraidihaimu/audio-capture/releases/download/v0.5.0/AudioCapture-0.5.0.dmg" type="application/octet-stream" />
+    </item>
+    <item>
       <title>Version 0.4.0</title>
       <pubDate>Thu, 27 Nov 2026 00:00:00 +0000</pubDate>
       <sparkle:version>5</sparkle:version>

@@ -39,6 +39,27 @@ struct CaptureSettingsView: View {
             }
             .disabled(recorder.phase != .ready)
 
+            Section("Meeting Intelligence") {
+                Toggle("Auto-generate brief after transcription", isOn: $recorder.autoGenerateBrief)
+
+                Picker("Default brief style", selection: $recorder.defaultBriefTemplate) {
+                    ForEach(BriefTemplate.allCases) { template in
+                        Text(template.rawValue).tag(template)
+                    }
+                }
+
+                switch MeetingIntelligenceService.shared.modelAvailability() {
+                case .available:
+                    Label("Apple Intelligence ready (100% on-device).", systemImage: "sparkles")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                case .unavailable(let reason, _):
+                    Label(reason, systemImage: "info.circle")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
+            }
+
             Section("Dictation") {
                 Picker("Hold to dictate", selection: Binding(
                     get: { recorder.dictationKey },
@@ -130,7 +151,7 @@ struct CaptureSettingsView: View {
             }
 
             Section {
-                Text("Available in Apple Shortcuts: Start Audio Recording, Stop Audio Recording, Toggle Dictation, and Get Latest Transcript.")
+                Text("Available in Apple Shortcuts: Start Audio Recording, Stop Audio Recording, Toggle Dictation, Get Latest Transcript, and Summarize Latest Meeting.")
                     .font(.caption)
                     .foregroundStyle(.secondary)
                 Button("Open Shortcuts App") {

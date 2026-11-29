@@ -30,6 +30,8 @@
     <string>Audio Capture saves the system or app audio you select when you start a recording.</string>
     <key>NSMicrophoneUsageDescription</key>
     <string>Audio Capture saves your microphone to a separate local track when you enable it.</string>
+    <key>NSRemindersFullAccessUsageDescription</key>
+    <string>Audio Capture exports action items from your local meeting briefs to Apple Reminders when you request it.</string>
     <key>NSScreenCaptureUsageDescription</key>
     <string>Audio Capture uses ScreenCaptureKit to receive system audio for your recording.</string>
     <key>SUFeedURL</key>

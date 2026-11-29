@@ -25,19 +25,30 @@ struct TranscriptsView: View {
         guard isSearchActive else { return base }
 
         let entryMap = Dictionary(uniqueKeysWithValues: base.map { ($0.id, $0) })
+        let bySession = Dictionary(grouping: base) { $0.session.standardizedFileURL }
         var ordered: [SavedTranscript] = []
+        var seenIDs: Set<SavedTranscript.ID> = []
 
         for result in searchResults {
             if let entry = entryMap[result.id] {
-                ordered.append(entry)
-            } else if filter == .all {
+                if seenIDs.insert(entry.id).inserted {
+                    ordered.append(entry)
+                }
+            } else if result.trackType == "brief",
+                      let sessionEntry = bySession[result.sessionURL.standardizedFileURL]?.first {
+                if seenIDs.insert(sessionEntry.id).inserted {
+                    ordered.append(sessionEntry)
+                }
+            } else if filter == .all, result.trackType != "brief" {
                 let entry = SavedTranscript(
                     url: result.url,
                     date: result.date,
                     source: result.sourceTitle,
                     preview: result.topSnippet
                 )
-                ordered.append(entry)
+                if seenIDs.insert(entry.id).inserted {
+                    ordered.append(entry)
+                }
             }
         }
         return ordered
@@ -70,9 +81,15 @@ struct TranscriptsView: View {
                     if library.hasMultipleTracks(in: entry.session) {
                         Button("Copy Merged Session Timeline") { library.copyMergedTimeline(for: entry.session) }
                     }
+                    if let brief = library.brief(for: entry.session) {
+                        Button("Copy Brief as Markdown") { library.copyBriefMarkdown(brief, entry: entry) }
+                    }
                     Divider()
                     Button("Export as Plain Text (.txt)…") { library.exportPlainText(entry) }
                     Button("Export as Markdown (.md)…") { library.exportMarkdown(entry) }
+                    if let brief = library.brief(for: entry.session) {
+                        Button("Export Brief (.md)…") { library.exportBriefMarkdown(brief, entry: entry) }
+                    }
                     Button("Export as SubRip (.srt)…") { library.exportSRT(entry) }
                     Button("Export as WebVTT (.vtt)…") { library.exportVTT(entry) }
                     if library.hasMultipleTracks(in: entry.session) {
@@ -173,6 +190,11 @@ struct TranscriptsView: View {
                                 library.exportMergedMarkdown(for: selected)
                             }
                         }
+                        if let brief = library.brief(for: selected.session) {
+                            Button("Export Meeting Brief (.md)…") {
+                                library.exportBriefMarkdown(brief, entry: selected)
+                            }
+                        }
                         Divider()
                         Button("Export Audio as M4A (.m4a)…") {
                             library.exportAudioM4A(selected)
@@ -187,6 +209,11 @@ struct TranscriptsView: View {
                         if library.hasMultipleTracks(in: selected.session) {
                             Button("Copy Merged Session Timeline") {
                                 library.copyMergedTimeline(for: selected.session)
+                            }
+                        }
+                        if let brief = library.brief(for: selected.session) {
+                            Button("Copy Brief as Markdown") {
+                                library.copyBriefMarkdown(brief, entry: selected)
                             }
                         }
                     } label: {
@@ -244,9 +271,17 @@ struct TranscriptsView: View {
             guard !Task.isCancelled else { return }
 
             searchResults = results
+            let entriesBySession = Dictionary(grouping: library.entries) { $0.session.standardizedFileURL }
             var map: [SavedTranscript.ID: SearchResultDocument] = [:]
             for r in results {
-                map[r.id] = r
+                if r.trackType == "brief",
+                   let sessionEntry = entriesBySession[r.sessionURL.standardizedFileURL]?.first {
+                    if map[sessionEntry.id] == nil {
+                        map[sessionEntry.id] = r
+                    }
+                } else {
+                    map[r.id] = r
+                }
             }
             searchResultsByID = map
             isSearching = false
@@ -266,6 +301,13 @@ struct TranscriptSidebarRow: View {
             VStack(alignment: .leading, spacing: 5) {
                 HStack(spacing: 6) {
                     Text(entry.source).fontWeight(.medium)
+                    if entry.hasBrief {
+                        Label("Brief", systemImage: "sparkles")
+                            .labelStyle(.iconOnly)
+                            .font(.caption2)
+                            .foregroundStyle(Color.accentColor)
+                            .help("Has on-device Meeting Brief")
+                    }
                     if library.isBusy(entry) {
                         Image(systemName: "waveform").foregroundStyle(.secondary)
                     }
@@ -435,8 +477,10 @@ enum TranscriptParser: Sendable {
 }
 
 enum DetailViewMode: String, CaseIterable {
-    case interactive = "Interactive Segments"
-    case edit = "Edit Text"
+    case brief = "Brief"
+    case interactive = "Transcript"
+    case scratchpad = "Scratchpad"
+    case edit = "Edit"
 }
 
 private struct TranscriptDetail: View {
@@ -446,6 +490,7 @@ private struct TranscriptDetail: View {
     @Binding var targetJumpTime: TimeInterval?
     @Binding var targetSegmentID: Int?
 
+    @AppStorage("defaultBriefTemplate") private var defaultBriefTemplate: BriefTemplate = .executiveBrief
     @State private var viewMode: DetailViewMode = .interactive
     @State private var content = ""
     @State private var editedContent = ""
@@ -472,7 +517,7 @@ private struct TranscriptDetail: View {
                 Picker("View Mode", selection: Binding(
                     get: { viewMode },
                     set: { newMode in
-                        if viewMode == .edit && newMode == .interactive && editedContent != content {
+                        if viewMode == .edit && newMode != .edit && editedContent != content {
                             showUnsavedAlert = true
                         } else {
                             if newMode == .edit {
@@ -551,6 +596,15 @@ private struct TranscriptDetail: View {
             }
 
             switch viewMode {
+            case .brief:
+                MeetingBriefView(
+                    entry: entry,
+                    library: library,
+                    playerModel: playerModel,
+                    defaultTemplate: defaultBriefTemplate
+                )
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+
             case .interactive:
                 InteractiveSegmentsView(
                     segments: segments,
@@ -558,6 +612,14 @@ private struct TranscriptDetail: View {
                     playerModel: playerModel,
                     searchQuery: searchQuery,
                     targetSegmentID: targetSegmentID
+                )
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+
+            case .scratchpad:
+                SessionScratchpadTabView(
+                    session: entry.session,
+                    library: library,
+                    playerModel: playerModel
                 )
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
 
@@ -585,17 +647,27 @@ private struct TranscriptDetail: View {
             loadContent()
             playerModel.loadAudio(for: entry)
             if let jump = targetJumpTime {
+                viewMode = .interactive
                 playerModel.seek(to: jump)
+            } else if targetSegmentID != nil {
+                viewMode = .interactive
+            } else if library.brief(for: entry.session) != nil {
+                viewMode = .brief
             }
         }
         .onChange(of: targetJumpTime) { _, newTime in
             if let newTime {
+                viewMode = .interactive
                 playerModel.seek(to: newTime)
                 playerModel.play()
             }
         }
         .onChange(of: entry.id) { _, _ in
-            viewMode = .interactive
+            if targetJumpTime == nil && targetSegmentID == nil && library.brief(for: entry.session) != nil {
+                viewMode = .brief
+            } else {
+                viewMode = .interactive
+            }
             saveErrorMessage = nil
         }
         .onDisappear {

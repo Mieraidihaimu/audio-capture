@@ -56,22 +56,28 @@ Click the waveform icon in the menu bar and choose **Start Recording** (or press
 - Hold **Option–Space** (or **Control–Shift–Space**) from any app to dictate, and release to transcribe.
 - A floating waveform overlay responds to your mic level, transcribes locally with WhisperKit, copies the text to your clipboard, and optionally **auto-pastes (`⌘V`)** into the active app while restoring your previous clipboard.
 
-### 3. Searchable Library, Unified Timeline & Exports
-- **Full-text search (SQLite FTS5):** Instantly search across all transcripts in the Library window.
+### 3. On-Device Meeting Intelligence & Live Scratchpad Synthesis
+- **100% Local Briefs (`FoundationModels`):** Automatically or on-demand synthesize recordings and your timestamped Live Scratchpad notes into structured **Executive Summaries, Key Decisions, Action Items, and Open Questions** using Apple Intelligence on macOS 26+.
+- **Long-Meeting Map-Reduce:** Automatically chunks long meetings along utterance boundaries and fuses segment digests with your scratchpad notes and `⌘⇧M` bookmarks.
+- **Clickable Timestamp Citations & Reminders:** Click any `[MM:SS]` badge on a decision or action item to jump straight to that moment in audio playback, copy as Obsidian/Notion-ready Markdown, or send tasks straight to **Apple Reminders**.
+
+### 4. Searchable Library, Unified Timeline & Exports
+- **Full-text search (SQLite FTS5):** Instantly search across all transcripts and generated meeting briefs in the Library window.
 - **Merged Session Timeline:** When both system and microphone tracks exist, copy or export a single chronological, speaker-labeled Markdown timeline (`System:` vs `You:`).
-- **Multiple export formats:** Plain Text (`.txt`), Markdown (`.md`), SubRip (`.srt`), WebVTT (`.vtt`), and compressed **M4A (`.m4a`)** audio.
+- **Multiple export formats:** Plain Text (`.txt`), Markdown (`.md`), Meeting Brief (`.md`), SubRip (`.srt`), WebVTT (`.vtt`), and compressed **M4A (`.m4a`)** audio.
 - **Live Scratchpad & Bookmarks:** Take timestamped notes or drop `⌘⇧M` bookmarks while recording, and play back audio directly inside the transcript detail view.
 
-### 4. Choice of Local WhisperKit Models
+### 5. Choice of Local WhisperKit Models
 - **Whisper Base** is bundled and SHA-256 verified inside the app for instant offline transcription.
 - Switch to larger Core ML models (**Whisper Small**, **Distil Large v3**, or **Whisper Large v3 Turbo**) in **Settings → Recording** when you want higher accuracy.
 
-### 5. Apple Shortcuts & Automation
+### 6. Apple Shortcuts & Automation
 Built-in `AppIntents` actions for Apple Shortcuts:
 - **Start Audio Recording**
 - **Stop Audio Recording**
 - **Toggle Dictation**
 - **Get Latest Transcript**
+- **Summarize Latest Meeting**
 
 ---
 
@@ -81,7 +87,7 @@ Recordings are saved locally in:
 ```
 ~/Library/Application Support/Audio Capture/Recordings/<session>/
 ```
-Each session folder can contain `system.caf`, `microphone.caf`, `system.txt`, `microphone.txt`, `bookmarks.json`, and `scratchpad.json`. Audio never leaves your Mac.
+Each session folder can contain `system.caf`, `microphone.caf`, `system.txt`, `microphone.txt`, `bookmarks.json`, `scratchpad.json`, and `brief.json`. Audio and synthesis never leave your Mac.
 
 ---
 

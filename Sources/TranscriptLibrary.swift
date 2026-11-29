@@ -17,9 +17,11 @@ struct SavedTranscript: Identifiable, Hashable {
     var bookmarksURL: URL { session.appendingPathComponent("bookmarks.json") }
     var notesURL: URL { session.appendingPathComponent("notes.txt") }
     var scratchpadURL: URL { session.appendingPathComponent("scratchpad.json") }
+    var briefURL: URL { session.appendingPathComponent("brief.json") }
 
     var hasBookmarks: Bool { FileManager.default.fileExists(atPath: bookmarksURL.path) }
     var hasNotes: Bool { FileManager.default.fileExists(atPath: notesURL.path) }
+    var hasBrief: Bool { FileManager.default.fileExists(atPath: briefURL.path) }
 
     func bookmarks() -> [SessionBookmark] {
         guard hasBookmarks, let data = try? Data(contentsOf: bookmarksURL) else { return [] }
@@ -55,6 +57,7 @@ final class TranscriptLibrary: ObservableObject {
     @Published private(set) var notice: String?
     @Published var busySession: URL?
     @Published private(set) var isIndexing = false
+    @Published private(set) var briefRevision = 0
     @Published private var starredIDs: Set<SavedTranscript.ID>
 
     public let searchIndex: TranscriptSearchIndex
@@ -122,6 +125,122 @@ final class TranscriptLibrary: ObservableObject {
         let decoder = JSONDecoder()
         decoder.dateDecodingStrategy = .iso8601
         return try? decoder.decode(ScratchpadDocument.self, from: data)
+    }
+
+    func brief(for session: URL) -> MeetingBrief? {
+        let url = session.appendingPathComponent("brief.json")
+        guard FileManager.default.fileExists(atPath: url.path),
+              let data = try? Data(contentsOf: url) else { return nil }
+        let decoder = JSONDecoder()
+        decoder.dateDecodingStrategy = .iso8601
+        return try? decoder.decode(MeetingBrief.self, from: data)
+    }
+
+    func saveBrief(_ brief: MeetingBrief, for session: URL) throws {
+        let normalizedSession = Self.normalizedDirectory(session)
+        let url = normalizedSession.appendingPathComponent("brief.json")
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
+        encoder.dateEncodingStrategy = .iso8601
+        let data = try encoder.encode(brief)
+        try data.write(to: url, options: .atomic)
+        briefRevision &+= 1
+        notice = "Meeting brief saved."
+        problem = nil
+        log.info("Saved meeting brief to \(url.path)")
+
+        Task { [searchIndex] in
+            await searchIndex.indexBrief(brief, sessionURL: normalizedSession)
+        }
+    }
+
+    func briefInputs(
+        for session: URL,
+        fallbackEntry: SavedTranscript? = nil
+    ) -> (transcript: String, scratchpadContext: String?, hash: String) {
+        let normalizedSession = Self.normalizedDirectory(session)
+        let sysURL = RecordingTrack.system.transcriptURL(in: normalizedSession)
+        let micURL = RecordingTrack.microphone.transcriptURL(in: normalizedSession)
+        let sysRaw = try? String(contentsOf: sysURL, encoding: .utf8)
+        let micRaw = try? String(contentsOf: micURL, encoding: .utf8)
+
+        let transcriptText: String
+        if sysRaw != nil && micRaw != nil {
+            let merged = Self.mergedTimeline(systemRaw: sysRaw, microphoneRaw: micRaw)
+            transcriptText = merged.isEmpty ? (sysRaw ?? micRaw ?? "") : merged
+        } else if let sysRaw, !sysRaw.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            transcriptText = sysRaw
+        } else if let micRaw, !micRaw.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            transcriptText = micRaw
+        } else if let fallbackEntry, let raw = try? content(of: fallbackEntry) {
+            transcriptText = raw
+        } else {
+            transcriptText = ""
+        }
+
+        var contextBlocks: [String] = []
+        if let doc = scratchpadDocument(for: normalizedSession) {
+            if !doc.entries.isEmpty {
+                let entryLines = doc.entries.map { "[\($0.formattedTimestamp)] \($0.text)" }
+                contextBlocks.append("Timestamped Scratchpad Entries:\n" + entryLines.joined(separator: "\n"))
+            }
+            if let raw = doc.rawNotes?.trimmingCharacters(in: .whitespacesAndNewlines), !raw.isEmpty {
+                contextBlocks.append("Scratchpad Freeform Notes:\n" + raw)
+            }
+        }
+        if let plainNotes = notes(for: normalizedSession)?.trimmingCharacters(in: .whitespacesAndNewlines),
+           !plainNotes.isEmpty {
+            contextBlocks.append("Session Notes:\n" + plainNotes)
+        }
+        let bookmarks = bookmarks(for: normalizedSession)
+        if !bookmarks.isEmpty {
+            let bLines = bookmarks.map { bookmark in
+                if let label = bookmark.label, !label.isEmpty {
+                    return "[\(bookmark.formattedTimestamp)] Bookmark: \(label)"
+                }
+                return "[\(bookmark.formattedTimestamp)] Marked important moment"
+            }
+            contextBlocks.append("Bookmarked Moments:\n" + bLines.joined(separator: "\n"))
+        }
+
+        let scratchpadContext = contextBlocks.isEmpty ? nil : contextBlocks.joined(separator: "\n\n")
+        let hash = MeetingBriefFormatter.transcriptHash(
+            transcript: transcriptText,
+            scratchpadText: scratchpadContext
+        )
+        return (transcriptText, scratchpadContext, hash)
+    }
+
+    func copyBriefMarkdown(
+        _ brief: MeetingBrief,
+        entry: SavedTranscript,
+        to pasteboard: NSPasteboard = .general
+    ) {
+        let md = MeetingBriefFormatter.markdown(
+            for: brief,
+            title: entry.source,
+            date: entry.date,
+            sessionName: entry.session.lastPathComponent
+        )
+        pasteboard.clearContents()
+        guard pasteboard.setString(md, forType: .string) else {
+            problem = "The clipboard could not be updated."
+            return
+        }
+        problem = nil
+        notice = "Meeting brief copied as Markdown."
+    }
+
+    func exportBriefMarkdown(_ brief: MeetingBrief, entry: SavedTranscript) {
+        let md = MeetingBriefFormatter.markdown(
+            for: brief,
+            title: entry.source,
+            date: entry.date,
+            sessionName: entry.session.lastPathComponent
+        )
+        let defaultName = "\(entry.session.lastPathComponent)-brief.md"
+        let mdType = UTType(filenameExtension: "md") ?? .plainText
+        saveFile(suggestedName: defaultName, contentType: mdType, contents: md)
     }
 
     func toggleStar(_ entry: SavedTranscript) {

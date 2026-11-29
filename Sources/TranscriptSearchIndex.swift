@@ -191,6 +191,14 @@ public actor TranscriptSearchIndex {
             text,
             tokenize = "porter unicode61 remove_diacritics 2"
         );
+
+        CREATE TABLE IF NOT EXISTS session_briefs (
+            session_id TEXT PRIMARY KEY,
+            brief_json TEXT NOT NULL,
+            brief_template TEXT NOT NULL,
+            brief_transcript_hash TEXT NOT NULL,
+            updated_at REAL NOT NULL
+        );
         """
         if sqlite3_exec(pointer, schemaSQL, nil, nil, nil) != SQLITE_OK {
             let err = pointer != nil ? String(cString: sqlite3_errmsg(pointer)) : "unknown error"
@@ -261,7 +269,87 @@ public actor TranscriptSearchIndex {
             }
         }
 
+        // Index Meeting Brief if brief.json exists in session
+        let briefURL = session.appendingPathComponent("brief.json")
+        if FileManager.default.fileExists(atPath: briefURL.path),
+           let data = try? Data(contentsOf: briefURL) {
+            let decoder = JSONDecoder()
+            decoder.dateDecodingStrategy = .iso8601
+            if let brief = try? decoder.decode(MeetingBrief.self, from: data) {
+                persistSessionBrief(brief, sessionURL: session, briefData: data)
+                let searchable = MeetingBriefFormatter.searchableText(for: brief)
+                if !searchable.isEmpty {
+                    indexDocumentFile(
+                        fileURL: briefURL,
+                        sessionURL: session,
+                        sourceTitle: "Meeting Brief",
+                        trackType: "brief",
+                        explicitContent: searchable
+                    )
+                    indexedDocIDs.append(briefURL.path)
+                }
+            }
+        }
+
         return indexedDocIDs
+    }
+
+    public func indexBrief(_ brief: MeetingBrief, sessionURL: URL) {
+        let standardized = sessionURL.standardizedFileURL
+        let briefURL = standardized.appendingPathComponent("brief.json")
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.sortedKeys]
+        encoder.dateEncodingStrategy = .iso8601
+        if let data = try? encoder.encode(brief) {
+            persistSessionBrief(brief, sessionURL: standardized, briefData: data)
+        }
+        let searchable = MeetingBriefFormatter.searchableText(for: brief)
+        if !searchable.isEmpty {
+            indexDocumentFile(
+                fileURL: briefURL,
+                sessionURL: standardized,
+                sourceTitle: "Meeting Brief",
+                trackType: "brief",
+                explicitContent: searchable
+            )
+        }
+    }
+
+    public func loadSessionBrief(sessionURL: URL) -> MeetingBrief? {
+        guard let db else { return nil }
+        let sql = "SELECT brief_json FROM session_briefs WHERE session_id = ?;"
+        var stmt: OpaquePointer?
+        guard sqlite3_prepare_v2(db, sql, -1, &stmt, nil) == SQLITE_OK else { return nil }
+        defer { sqlite3_finalize(stmt) }
+        sqlite3_bind_text(stmt, 1, sessionURL.standardizedFileURL.path, -1, Self.transient)
+        guard sqlite3_step(stmt) == SQLITE_ROW,
+              let cString = sqlite3_column_text(stmt, 0) else { return nil }
+        let json = String(cString: cString)
+        let decoder = JSONDecoder()
+        decoder.dateDecodingStrategy = .iso8601
+        return try? decoder.decode(MeetingBrief.self, from: Data(json.utf8))
+    }
+
+    private func persistSessionBrief(_ brief: MeetingBrief, sessionURL: URL, briefData: Data) {
+        guard let db, let json = String(data: briefData, encoding: .utf8) else { return }
+        let sql = """
+        INSERT INTO session_briefs (session_id, brief_json, brief_template, brief_transcript_hash, updated_at)
+        VALUES (?, ?, ?, ?, ?)
+        ON CONFLICT(session_id) DO UPDATE SET
+            brief_json = excluded.brief_json,
+            brief_template = excluded.brief_template,
+            brief_transcript_hash = excluded.brief_transcript_hash,
+            updated_at = excluded.updated_at;
+        """
+        var stmt: OpaquePointer?
+        guard sqlite3_prepare_v2(db, sql, -1, &stmt, nil) == SQLITE_OK else { return }
+        defer { sqlite3_finalize(stmt) }
+        sqlite3_bind_text(stmt, 1, sessionURL.standardizedFileURL.path, -1, Self.transient)
+        sqlite3_bind_text(stmt, 2, json, -1, Self.transient)
+        sqlite3_bind_text(stmt, 3, brief.template.rawValue, -1, Self.transient)
+        sqlite3_bind_text(stmt, 4, brief.transcriptHash, -1, Self.transient)
+        sqlite3_bind_double(stmt, 5, brief.generatedAt.timeIntervalSince1970)
+        sqlite3_step(stmt)
     }
 
     public func indexDocument(fileURL: URL, sessionURL: URL, sourceTitle: String, trackType: String, content: String? = nil) {

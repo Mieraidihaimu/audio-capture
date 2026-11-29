@@ -76,6 +76,78 @@ struct GetLatestTranscriptIntent: AppIntent {
     }
 }
 
+// MARK: - Summarize Latest Meeting Intent
+
+enum BriefStyleAppEnum: String, AppEnum {
+    case executiveBrief = "Executive Brief"
+    case oneOnOne = "1:1 Sync"
+    case engineeringStandup = "Engineering Standup"
+    case scratchpadExpansion = "Scratchpad Expansion"
+
+    static let typeDisplayRepresentation = TypeDisplayRepresentation(name: "Brief Style")
+    static let caseDisplayRepresentations: [BriefStyleAppEnum: DisplayRepresentation] = [
+        .executiveBrief: "Executive Brief",
+        .oneOnOne: "1:1 Sync",
+        .engineeringStandup: "Engineering Standup",
+        .scratchpadExpansion: "Scratchpad Expansion"
+    ]
+
+    var template: BriefTemplate {
+        BriefTemplate(rawValue: rawValue) ?? .executiveBrief
+    }
+}
+
+struct SummarizeLatestMeetingIntent: AppIntent {
+    static let title: LocalizedStringResource = "Summarize Latest Meeting"
+    static let description = IntentDescription("Generates or returns an on-device Markdown meeting brief for the latest recording.")
+    static let openAppWhenRun: Bool = false
+
+    @Parameter(title: "Style", default: .executiveBrief)
+    var style: BriefStyleAppEnum
+
+    @Parameter(title: "Regenerate", default: false)
+    var regenerate: Bool
+
+    @MainActor
+    func perform() async throws -> some IntentResult & ReturnsValue<String> {
+        let recorder = Recorder.shared
+        let library = recorder.transcriptLibrary
+        library.reload()
+        guard let latest = library.entries.first else {
+            return .result(value: "")
+        }
+
+        let inputs = library.briefInputs(for: latest.session, fallbackEntry: latest)
+        let template = style.template
+        if !regenerate,
+           let cached = library.brief(for: latest.session),
+           cached.transcriptHash == inputs.hash,
+           cached.template == template {
+            return .result(value: MeetingBriefFormatter.markdown(
+                for: cached,
+                title: latest.source,
+                date: latest.date,
+                sessionName: latest.session.lastPathComponent
+            ))
+        }
+
+        let brief = try await MeetingIntelligenceService.shared.generateBrief(
+            session: latest.session,
+            transcript: inputs.transcript,
+            scratchpadContext: inputs.scratchpadContext,
+            template: template,
+            allowShortTranscript: true
+        )
+        try library.saveBrief(brief, for: latest.session)
+        return .result(value: MeetingBriefFormatter.markdown(
+            for: brief,
+            title: latest.source,
+            date: latest.date,
+            sessionName: latest.session.lastPathComponent
+        ))
+    }
+}
+
 // MARK: - App Shortcuts Provider
 
 struct AudioCaptureShortcuts: AppShortcutsProvider {
@@ -115,6 +187,15 @@ struct AudioCaptureShortcuts: AppShortcutsProvider {
             ],
             shortTitle: "Get Latest Transcript",
             systemImageName: "doc.text"
+        )
+        AppShortcut(
+            intent: SummarizeLatestMeetingIntent(),
+            phrases: [
+                "Summarize latest meeting in \(.applicationName)",
+                "Create meeting brief in \(.applicationName)"
+            ],
+            shortTitle: "Summarize Latest Meeting",
+            systemImageName: "sparkles"
         )
     }
 }

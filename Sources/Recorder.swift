@@ -36,6 +36,12 @@ final class Recorder: ObservableObject {
     @Published var whisperModel: WhisperModelChoice {
         didSet { UserDefaults.standard.set(whisperModel.rawValue, forKey: "whisperModel") }
     }
+    @Published var autoGenerateBrief: Bool {
+        didSet { UserDefaults.standard.set(autoGenerateBrief, forKey: "autoGenerateBrief") }
+    }
+    @Published var defaultBriefTemplate: BriefTemplate {
+        didSet { UserDefaults.standard.set(defaultBriefTemplate.rawValue, forKey: "defaultBriefTemplate") }
+    }
 
     @Published private(set) var phase = Phase.ready
     @Published private(set) var apps: [AudioApplication] = []
@@ -91,6 +97,9 @@ final class Recorder: ObservableObject {
         autoPasteDictation = defaults.object(forKey: "autoPasteDictation") as? Bool ?? true
         whisperModel = defaults.string(forKey: "whisperModel").flatMap(WhisperModelChoice.init(rawValue:))
             ?? .bundledBase
+        autoGenerateBrief = defaults.object(forKey: "autoGenerateBrief") as? Bool ?? true
+        defaultBriefTemplate = defaults.string(forKey: "defaultBriefTemplate").flatMap(BriefTemplate.init(rawValue:))
+            ?? .executiveBrief
         dictationKey = defaults.string(forKey: Self.dictationKeyPreference).flatMap(DictationKey.init(rawValue:))
             ?? .optionSpace
     }
@@ -529,6 +538,9 @@ final class Recorder: ObservableObject {
                     }
                 } else {
                     NSHapticFeedbackManager.defaultPerformer.perform(.alignment, performanceTime: .now)
+                    if summary.savedCount > 0, autoGenerateBrief {
+                        scheduleAutoBrief(for: session, template: defaultBriefTemplate)
+                    }
                 }
             } catch {
                 if Task.isCancelled {
@@ -536,6 +548,36 @@ final class Recorder: ObservableObject {
                 } else {
                     transcriptionProblem = error.localizedDescription
                 }
+            }
+        }
+    }
+
+    private func scheduleAutoBrief(for session: URL, template: BriefTemplate) {
+        guard MeetingIntelligenceService.shared.modelAvailability().isAvailable else { return }
+        let library = transcriptLibrary
+        Task.detached(priority: .utility) {
+            // Brief thermal/ANE cooldown after WhisperKit transcription finishes.
+            try? await Task.sleep(for: .seconds(1.5))
+            guard !Task.isCancelled else { return }
+            let inputs = await MainActor.run {
+                library.briefInputs(for: session)
+            }
+            guard !inputs.transcript.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return }
+            do {
+                let brief = try await MeetingIntelligenceService.shared.generateBrief(
+                    session: session,
+                    transcript: inputs.transcript,
+                    scratchpadContext: inputs.scratchpadContext,
+                    template: template,
+                    allowShortTranscript: false
+                )
+                try await MainActor.run {
+                    try library.saveBrief(brief, for: session)
+                }
+            } catch MeetingIntelligenceError.transcriptTooShort {
+                log.info("Skipped auto-brief for short transcript in \(session.lastPathComponent, privacy: .public)")
+            } catch {
+                log.error("Auto-brief failed for \(session.lastPathComponent, privacy: .public): \(error.localizedDescription)")
             }
         }
     }

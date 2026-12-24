@@ -28,6 +28,10 @@ final class MicrophoneInput {
 
     func start(url: URL) throws {
         log.info("Starting microphone input (url=\(url.lastPathComponent))")
+        // Without an input device the engine fails with a bare Core Audio error code.
+        guard AVCaptureDevice.default(for: .audio) != nil else {
+            throw CaptureError("No microphone is connected. Connect one, or choose an input in System Settings → Sound.")
+        }
         let input = engine.inputNode
         let format = input.outputFormat(forBus: 0)
         guard format.channelCount > 0, format.sampleRate > 0 else {

@@ -7,9 +7,11 @@ private let log = Logger(subsystem: "AudioCapture", category: "PCMTrack")
 
 struct CaptureError: LocalizedError {
     let errorDescription: String?
+    let settings: PrivacyPane?
 
-    init(_ message: String) {
+    init(_ message: String, settings: PrivacyPane? = nil) {
         errorDescription = message
+        self.settings = settings
     }
 }
 
@@ -24,6 +26,10 @@ struct TrackReading {
     var peak: Float = 0
     var lastBuffer: UInt64 = 0
     var error: String?
+    var hasSignal = false
+
+    /// Samples arrived but every one was zero, as happens when macOS withholds the audio.
+    var isSilent: Bool { frames > 0 && !hasSignal }
 
     var level: Double {
         guard peak.isFinite, peak > 0,
@@ -151,6 +157,7 @@ final class PCMTrack: @unchecked Sendable {
             }
             state.reading.frames += UInt64(frameCount)
             state.reading.peak = peak
+            if peak > 0 { state.reading.hasSignal = true }
             state.reading.lastBuffer = DispatchTime.now().uptimeNanoseconds
         }
     }

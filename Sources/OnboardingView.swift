@@ -1,5 +1,4 @@
 import AppKit
-import ApplicationServices
 import AVFoundation
 import Combine
 import CoreGraphics
@@ -20,14 +19,25 @@ final class OnboardingPermissionState: ObservableObject {
     }
 
     func refresh() {
-        systemAudioGranted = CGPreflightScreenCaptureAccess()
+        // ScreenCaptureKit needs screen recording; the Core Audio sources need system audio only.
+        systemAudioGranted = usesScreenCaptureKit
+            ? CGPreflightScreenCaptureAccess()
+            : SystemAudioPermission.current == .granted
         microphoneGranted = AVCaptureDevice.authorizationStatus(for: .audio) == .authorized
-        accessibilityGranted = AXIsProcessTrusted()
+        accessibilityGranted = AccessibilityPermission.isGranted
     }
 
     func openSystemAudioSettings() {
-        _ = CGRequestScreenCaptureAccess()
-        openDeepLink("x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture")
+        if usesScreenCaptureKit {
+            _ = CGRequestScreenCaptureAccess()
+        } else if SystemAudioPermission.current == .notDetermined {
+            Task {
+                _ = await SystemAudioPermission.request()
+                self.refresh()
+            }
+            return
+        }
+        PrivacyPane.systemAudio.open()
     }
 
     func openMicrophoneSettings() {
@@ -38,18 +48,16 @@ final class OnboardingPermissionState: ObservableObject {
                 self.refresh()
             }
         } else {
-            openDeepLink("x-apple.systempreferences:com.apple.preference.security?Privacy_Microphone")
+            PrivacyPane.microphone.open()
         }
     }
 
     func openAccessibilitySettings() {
-        openDeepLink("x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility")
+        AccessibilityPermission.request()
+        PrivacyPane.accessibility.open()
     }
 
-    private func openDeepLink(_ urlString: String) {
-        guard let url = URL(string: urlString) else { return }
-        NSWorkspace.shared.open(url)
-    }
+    private var usesScreenCaptureKit: Bool { Recorder.shared.source == .screenKit }
 }
 
 struct OnboardingView: View {
@@ -208,7 +216,7 @@ struct OnboardingView: View {
             VStack(alignment: .trailing, spacing: 6) {
                 statusBadge(isGranted: isGranted, isOptional: isOptional)
 
-                Button(isGranted ? "Settings…" : "Open Settings…", action: action)
+                Button(isGranted ? "Settings…" : "Allow…", action: action)
                     .buttonStyle(.bordered)
                     .controlSize(.small)
             }

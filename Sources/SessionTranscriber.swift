@@ -1,3 +1,5 @@
+import Accelerate
+import AVFoundation
 import Foundation
 import os
 import WhisperKit
@@ -42,12 +44,36 @@ enum WhisperModelChoice: String, CaseIterable, Identifiable {
         switch self {
         case .bundledBase: "Whisper Base (Bundled · Offline)"
         case .small: "Whisper Small (~500 MB)"
-        case .distilLargeV3: "Distil Large v3 (~600 MB)"
-        case .largeV3Turbo: "Whisper Large v3 Turbo (~1.5 GB)"
+        case .distilLargeV3: "Distil Large v3 (English only · ~1.5 GB)"
+        case .largeV3Turbo: "Whisper Large v3 Turbo (~630 MB)"
+        }
+    }
+
+    /// Folder name in argmaxinc/whisperkit-coreml. Raw values are saved in preferences, so they stay fixed.
+    var modelFolder: String {
+        switch self {
+        case .largeV3Turbo: "openai_whisper-large-v3-v20240930_626MB"
+        default: rawValue
         }
     }
 
     var isBundled: Bool { self == .bundledBase }
+}
+
+struct TranscriptionLanguage: Hashable, Identifiable {
+    let code: String
+
+    var id: String { code }
+    var name: String { Locale.current.localizedString(forLanguageCode: code) ?? code }
+
+    init?(code: String) {
+        guard Constants.languages.values.contains(code) else { return nil }
+        self.code = code
+    }
+
+    static let all = Set(Constants.languages.values)
+        .compactMap(TranscriptionLanguage.init(code:))
+        .sorted { $0.name.localizedStandardCompare($1.name) == .orderedAscending }
 }
 
 actor SessionTranscriber {
@@ -62,6 +88,7 @@ actor SessionTranscriber {
     func transcribe(
         session: URL,
         modelChoice: WhisperModelChoice = .bundledBase,
+        language: TranscriptionLanguage? = nil,
         progress: @MainActor @Sendable (String) -> Void
     ) async throws -> TranscriptionSummary {
         let tracks = RecordingTrack.allCases.filter { track in
@@ -81,26 +108,23 @@ actor SessionTranscriber {
         await progress(modelChoice.isBundled ? "Preparing Whisper Base model…" : "Preparing \(modelChoice.displayName)…")
         let pipeline = try await prepareModel(choice: modelChoice)
         let inputOptions = AudioInputOptions(audioLoadingMode: .incremental)
-        let decodingOptions = DecodingOptions(
-            detectLanguage: true,
-            skipSpecialTokens: true,
-            chunkingStrategy: .vad
-        )
+        let decodingOptions = Self.decodingOptions(model: modelChoice, language: language)
 
         var summary = TranscriptionSummary()
         for track in pending {
             try Task.checkCancellation()
             await progress("Transcribing \(track.title.lowercased())…")
             do {
-                let results = try await pipeline.transcribe(
+                // Whisper invents words such as "you" when given pure silence.
+                let results = try Self.hasSignal(track.audioURL(in: session)) ? await pipeline.transcribe(
                     audioPath: track.audioURL(in: session).path,
                     audioInputOptions: inputOptions,
                     decodeOptions: decodingOptions
-                )
+                ) : []
                 try Task.checkCancellation()
                 let speech = results.flatMap(\.segments).compactMap { segment -> (start: Float, text: String)? in
                     let text = segment.text.trimmingCharacters(in: .whitespacesAndNewlines)
-                    guard !text.isEmpty else { return nil }
+                    guard !text.isEmpty, !Self.isSilenceMarker(text) else { return nil }
                     return (start: segment.start, text: text)
                 }
                 let lines = speech.map { "[\(timestamp($0.start))] \($0.text)" }
@@ -125,6 +149,38 @@ actor SessionTranscriber {
         }
         log.info("Finished transcription for \(session.lastPathComponent): \(summary.savedCount) saved, \(summary.errors.count) errors")
         return summary
+    }
+
+    static func decodingOptions(model: WhisperModelChoice, language: TranscriptionLanguage?) -> DecodingOptions {
+        // Distil Large v3 was only trained on English.
+        let code = model == .distilLargeV3 ? "en" : language?.code
+        return DecodingOptions(
+            language: code,
+            detectLanguage: code == nil,
+            skipSpecialTokens: true,
+            chunkingStrategy: .vad
+        )
+    }
+
+    /// Whether any sample is louder than about -80 dBFS. Stops at the first one.
+    static func hasSignal(_ url: URL) throws -> Bool {
+        let file = try AVAudioFile(forReading: url)
+        guard let buffer = AVAudioPCMBuffer(pcmFormat: file.processingFormat, frameCapacity: 65_536) else { return true }
+        while file.framePosition < file.length {
+            try file.read(into: buffer)
+            guard buffer.frameLength > 0, let channels = buffer.floatChannelData else { break }
+            for channel in 0..<Int(buffer.format.channelCount) {
+                var peak: Float = 0
+                vDSP_maxmgv(channels[channel], 1, &peak, vDSP_Length(buffer.frameLength))
+                if peak > 0.0001 { return true }
+            }
+        }
+        return false
+    }
+
+    /// Whisper writes markers such as "[BLANK_AUDIO]" or "(silence)" for quiet passages.
+    static func isSilenceMarker(_ text: String) -> Bool {
+        text.wholeMatch(of: /(?i)[\[(]\s*(blank[_ ]audio|silence)\s*[\])]/) != nil
     }
 
     private func prepareModel(choice: WhisperModelChoice) async throws -> WhisperKit {
@@ -175,7 +231,7 @@ actor SessionTranscriber {
             do {
                 log.info("Loading/downloading WhisperKit model \(choice.rawValue)...")
                 let loaded = try await WhisperKit(WhisperKitConfig(
-                    model: choice.rawValue,
+                    model: choice.modelFolder,
                     computeOptions: compute,
                     verbose: false,
                     load: true,

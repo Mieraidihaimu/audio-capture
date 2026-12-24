@@ -29,6 +29,16 @@ brew install --cask https://raw.githubusercontent.com/Mieraidihaimu/audio-captur
 
 ---
 
+### Permissions stopped working after an update?
+Builds without a Developer ID signature look like a new app to macOS each time, so System Settings can show a permission as on while it no longer applies. Quit the app, reset the old entries, then reopen it and allow access again:
+```sh
+for service in Microphone AudioCapture ScreenCapture Accessibility; do
+  tccutil reset "$service" local.poc.AudioCapture
+done
+```
+
+---
+
 ## Why Audio Capture?
 
 - **Zero-bot meeting capture:** Records directly via Core Audio process taps and ScreenCaptureKit — no intrusive bot ever joins your Zoom, Meet, or Teams call.
@@ -69,7 +79,8 @@ Click the waveform icon in the menu bar and choose **Start Recording** (or press
 
 ### 5. Choice of Local WhisperKit Models
 - **Whisper Base** is bundled and SHA-256 verified inside the app for instant offline transcription.
-- Switch to larger Core ML models (**Whisper Small**, **Distil Large v3**, or **Whisper Large v3 Turbo**) in **Settings → Recording** when you want higher accuracy.
+- Switch to larger Core ML models (**Whisper Small**, **Distil Large v3**, or **Whisper Large v3 Turbo**) in **Settings → Recording** when you want higher accuracy. Distil Large v3 is English only.
+- Set **Spoken language** in the same place to stop Whisper guessing the language on short or quiet audio.
 
 ### 6. Apple Shortcuts & Automation
 Built-in `AppIntents` actions for Apple Shortcuts:
@@ -103,7 +114,7 @@ swift test
 open "build/Audio Capture.app"
 ```
 
-`./build.sh` builds a universal (`arm64` + `x86_64`) binary, fetches and SHA-256-verifies the bundled Whisper Base model files, and signs the bundle. Set `WHISPERKIT_CACHE_DIR` to reuse an existing model cache, or run `./package-dmg.sh` to create a distributable `.dmg`.
+`./build.sh` builds a universal (`arm64` + `x86_64`) binary, fetches and SHA-256-verifies the bundled Whisper Base model files, and signs the bundle with your Apple Development or Developer ID certificate if you have one (otherwise ad hoc, which loses macOS permissions on every rebuild). Set `WHISPERKIT_CACHE_DIR` to reuse an existing model cache, or run `./package-dmg.sh` to create a distributable `.dmg`.
 
 See [CONTRIBUTING.md](CONTRIBUTING.md) for architecture notes and PR guidelines.
 

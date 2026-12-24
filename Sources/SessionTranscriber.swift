@@ -153,7 +153,12 @@ actor SessionTranscriber {
 
     static func decodingOptions(model: WhisperModelChoice, language: TranscriptionLanguage?) -> DecodingOptions {
         // Distil Large v3 was only trained on English.
-        let code = model == .distilLargeV3 ? "en" : language?.code
+        let code = switch (model, language?.code) {
+        case (.distilLargeV3, _): "en"
+        // Only Large v3 has a Cantonese token. WhisperKit would fall back to English without it.
+        case (.bundledBase, "yue"), (.small, "yue"): "zh"
+        case (_, let code): code
+        }
         return DecodingOptions(
             language: code,
             detectLanguage: code == nil,

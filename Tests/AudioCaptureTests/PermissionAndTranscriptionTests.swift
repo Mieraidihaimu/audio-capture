@@ -65,6 +65,12 @@ struct PermissionAndTranscriptionTests {
         #expect(!german.detectLanguage)
 
         #expect(SessionTranscriber.decodingOptions(model: .distilLargeV3, language: nil).language == "en")
+
+        let cantonese = TranscriptionLanguage(code: "yue")
+        #expect(cantonese != nil)
+        #expect(SessionTranscriber.decodingOptions(model: .bundledBase, language: cantonese).language == "zh")
+        #expect(SessionTranscriber.decodingOptions(model: .small, language: cantonese).language == "zh")
+        #expect(SessionTranscriber.decodingOptions(model: .largeV3Turbo, language: cantonese).language == "yue")
         #expect(TranscriptionLanguage(code: "nope") == nil)
     }
 

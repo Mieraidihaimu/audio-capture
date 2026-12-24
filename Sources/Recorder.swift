@@ -36,6 +36,9 @@ final class Recorder: ObservableObject {
     @Published var whisperModel: WhisperModelChoice {
         didSet { UserDefaults.standard.set(whisperModel.rawValue, forKey: "whisperModel") }
     }
+    @Published var transcriptionLanguage: TranscriptionLanguage? {
+        didSet { UserDefaults.standard.set(transcriptionLanguage?.code, forKey: "transcriptionLanguage") }
+    }
     @Published var autoGenerateBrief: Bool {
         didSet { UserDefaults.standard.set(autoGenerateBrief, forKey: "autoGenerateBrief") }
     }
@@ -47,7 +50,11 @@ final class Recorder: ObservableObject {
     @Published private(set) var apps: [AudioApplication] = []
     @Published private(set) var appListProblem: String?
     @Published private(set) var status: String?
-    @Published private(set) var problem: String?
+    @Published private(set) var problem: String? {
+        didSet { problemSettings = nil }
+    }
+    /// The System Settings pane that resolves `problem`. Set it after `problem`.
+    @Published private(set) var problemSettings: PrivacyPane?
     @Published private(set) var lastSession: URL?
     @Published private(set) var systemReading = TrackReading()
     @Published private(set) var micReading = TrackReading()
@@ -85,6 +92,8 @@ final class Recorder: ObservableObject {
     private let dictationOverlay = DictationOverlayController()
     private let cancelMonitor = DictationCancelMonitor()
     private var shortcutHeld = false
+    private var startAttempt = 0
+    private var requestedAccessibility = false
 
     var canStart: Bool { phase == .ready && (source != .application || selectedApp != nil) }
     var activeDictationKey: DictationKey? { dictationShortcut?.key }
@@ -97,6 +106,7 @@ final class Recorder: ObservableObject {
         autoPasteDictation = defaults.object(forKey: "autoPasteDictation") as? Bool ?? true
         whisperModel = defaults.string(forKey: "whisperModel").flatMap(WhisperModelChoice.init(rawValue:))
             ?? .bundledBase
+        transcriptionLanguage = defaults.string(forKey: "transcriptionLanguage").flatMap(TranscriptionLanguage.init(code:))
         autoGenerateBrief = defaults.object(forKey: "autoGenerateBrief") as? Bool ?? true
         defaultBriefTemplate = defaults.string(forKey: "defaultBriefTemplate").flatMap(BriefTemplate.init(rawValue:))
             ?? .executiveBrief
@@ -320,6 +330,8 @@ final class Recorder: ObservableObject {
         guard phase == .ready, dictation || canStart else { return }
         log.debug("Phase → starting (dictation=\(dictation), source=\(self.source.rawValue))")
         phase = .starting
+        startAttempt += 1
+        let attempt = startAttempt
         isDictating = dictation
         status = nil
         problem = nil
@@ -337,6 +349,9 @@ final class Recorder: ObservableObject {
         Task {
             do {
                 if dictation || includeMic { try await MicrophoneInput.authorize() }
+                if !dictation, source != .screenKit { try await SystemAudioPermission.authorize() }
+                // Dictation may have been canceled while a permission prompt was open.
+                guard phase == .starting, startAttempt == attempt else { return }
                 if let shortcut, !shortcutHeld {
                     status = "Hold \(shortcut.name) again to dictate."
                     isDictating = false
@@ -393,8 +408,10 @@ final class Recorder: ObservableObject {
                 }
                 startMonitor()
             } catch {
+                guard phase == .starting, startAttempt == attempt else { return }
                 log.error("Start failed: \(error.localizedDescription)")
                 await finish(reason: error.localizedDescription)
+                problemSettings = (error as? CaptureError)?.settings
             }
         }
     }
@@ -503,7 +520,8 @@ final class Recorder: ObservableObject {
                 }
             }
             do {
-                let summary = try await transcriber.transcribe(session: session, modelChoice: whisperModel) { [weak self] stage in
+                let summary = try await transcriber.transcribe(session: session, modelChoice: whisperModel,
+                                                                language: transcriptionLanguage) { [weak self] stage in
                     if self?.transcription?.isCancelled == false {
                         self?.transcriptionStage = stage
                         if self?.isDictating == true {
@@ -624,6 +642,7 @@ final class Recorder: ObservableObject {
         monitor?.cancel()
         monitor = nil
 
+        let silence = silenceWarning(system: readSystem?(), microphone: mic?.reading)
         let micError = mic?.stop()
         let systemError = await stopSystem?()
         mic = nil
@@ -665,6 +684,10 @@ final class Recorder: ObservableObject {
         }
         problem = NSOrderedSet(array: errors).array.compactMap { $0 as? String }.joined(separator: " ")
         if problem?.isEmpty == true { problem = nil }
+        if errors.isEmpty, savedSession != nil, let silence {
+            problem = silence.message
+            problemSettings = silence.settings
+        }
 
         if transcribeAfterSaving, let savedSession, errors.isEmpty {
             transcribe(session: savedSession, copyToClipboard: copyToClipboard)
@@ -680,9 +703,24 @@ final class Recorder: ObservableObject {
         }
     }
 
+    private func silenceWarning(
+        system: TrackReading?, microphone: TrackReading?
+    ) -> (message: String, settings: PrivacyPane)? {
+        if microphone?.isSilent == true {
+            return ("The microphone recorded only silence. Check that it is not muted and that Audio Capture has microphone access.",
+                    .microphone)
+        }
+        if system?.isSilent == true, source != .screenKit, SystemAudioPermission.current != .granted {
+            return ("System audio recorded only silence. If something was playing, allow Audio Capture to record system audio.",
+                    .systemAudio)
+        }
+        return nil
+    }
+
     private func insertDictationText(_ speech: String) async {
         let pasteboard = NSPasteboard.general
-        let savedClipboard = autoPasteDictation ? snapshotClipboard() : []
+        let canPaste = autoPasteDictation && AccessibilityPermission.isGranted
+        let savedClipboard = canPaste ? snapshotClipboard() : []
 
         pasteboard.clearContents()
         guard pasteboard.setString(speech, forType: .string) else {
@@ -694,6 +732,19 @@ final class Recorder: ObservableObject {
             status = "Dictation copied to clipboard."
             NSHapticFeedbackManager.defaultPerformer.perform(.alignment, performanceTime: .now)
             postVoiceOverAnnouncement("Dictation copied to clipboard")
+            return
+        }
+
+        // Without Accessibility access macOS drops the simulated ⌘V, so keep the text on the clipboard.
+        guard canPaste else {
+            status = "Dictation copied. Press ⌘V to paste it."
+            problem = "Allow Accessibility access to paste dictation automatically."
+            problemSettings = .accessibility
+            postVoiceOverAnnouncement("Dictation copied to clipboard")
+            if !requestedAccessibility {
+                requestedAccessibility = true
+                AccessibilityPermission.request()
+            }
             return
         }
 

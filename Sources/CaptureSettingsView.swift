@@ -31,6 +31,13 @@ struct CaptureSettingsView: View {
                         Text(model.displayName).tag(model)
                     }
                 }
+                Picker("Spoken language", selection: $recorder.transcriptionLanguage) {
+                    Text("Detect automatically").tag(TranscriptionLanguage?.none)
+                    ForEach(TranscriptionLanguage.all) { language in
+                        Text(language.name).tag(Optional(language))
+                    }
+                }
+                .help("Choosing the language avoids wrong guesses on short or quiet audio.")
                 if !recorder.whisperModel.isBundled {
                     Text("Larger models download once on first use and require an internet connection the first time.")
                         .font(.caption)
@@ -63,7 +70,7 @@ struct CaptureSettingsView: View {
             Section("Dictation") {
                 Picker("Hold to dictate", selection: Binding(
                     get: { recorder.dictationKey },
-                    set: recorder.changeDictationKey
+                    set: { recorder.changeDictationKey($0) }
                 )) {
                     ForEach(DictationKey.allCases, id: \.self) { key in
                         Text(key.name).tag(key)
@@ -81,7 +88,7 @@ struct CaptureSettingsView: View {
                         Button("Retry Shortcut", action: recorder.installDictationShortcut)
                             .disabled(recorder.phase != .ready)
                         Button("Open Accessibility Settings") {
-                            openPrivacySetting("x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility")
+                            PrivacyPane.accessibility.open()
                         }
                     }
                 }
@@ -89,7 +96,7 @@ struct CaptureSettingsView: View {
 
             Section {
                 Button {
-                    openPrivacySetting("x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture")
+                    PrivacyPane.systemAudio.open()
                 } label: {
                     HStack {
                         Label("Screen & System Audio", systemImage: "display")
@@ -103,7 +110,7 @@ struct CaptureSettingsView: View {
                 .buttonStyle(.plain)
 
                 Button {
-                    openPrivacySetting("x-apple.systempreferences:com.apple.preference.security?Privacy_Microphone")
+                    PrivacyPane.microphone.open()
                 } label: {
                     HStack {
                         Label("Microphone", systemImage: "mic")
@@ -117,7 +124,7 @@ struct CaptureSettingsView: View {
                 .buttonStyle(.plain)
 
                 Button {
-                    openPrivacySetting("x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility")
+                    PrivacyPane.accessibility.open()
                 } label: {
                     HStack {
                         Label("Accessibility", systemImage: "hand.raised")
@@ -224,10 +231,5 @@ struct CaptureSettingsView: View {
         case .screenKit:
             return "Record playback using ScreenCaptureKit. Requires screen recording access."
         }
-    }
-
-    private func openPrivacySetting(_ urlString: String) {
-        guard let url = URL(string: urlString) else { return }
-        NSWorkspace.shared.open(url)
     }
 }

@@ -497,6 +497,10 @@ private struct CapturePanel: View {
                 .foregroundStyle(.orange)
                 .fixedSize(horizontal: false, vertical: true)
         }
+        if let settings = recorder.problemSettings {
+            Button("Open \(settings.title) Settings…", action: settings.open)
+                .controlSize(.small)
+        }
         if recorder.phase == .ready, let status = recorder.status {
             Text(status)
                 .font(.caption)

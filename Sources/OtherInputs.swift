@@ -22,11 +22,16 @@ final class MicrophoneInput {
         default:
             break
         }
-        throw CaptureError("Allow microphone access for Audio Capture in System Settings → Privacy & Security → Microphone.")
+        throw CaptureError("Allow microphone access for Audio Capture in System Settings → Privacy & Security → Microphone. If it is already on, turn it off and on again, then reopen the app.",
+                           settings: .microphone)
     }
 
     func start(url: URL) throws {
         log.info("Starting microphone input (url=\(url.lastPathComponent))")
+        // Without an input device the engine fails with a bare Core Audio error code.
+        guard AVCaptureDevice.default(for: .audio) != nil else {
+            throw CaptureError("No microphone is connected. Connect one, or choose an input in System Settings → Sound.")
+        }
         let input = engine.inputNode
         let format = input.outputFormat(forBus: 0)
         guard format.channelCount > 0, format.sampleRate > 0 else {
@@ -76,7 +81,8 @@ final class ScreenAudioInput {
     func start(url: URL) async throws {
         log.info("Starting ScreenCaptureKit audio input (url=\(url.lastPathComponent))")
         guard CGPreflightScreenCaptureAccess() || CGRequestScreenCaptureAccess() else {
-            throw CaptureError("Allow Screen & System Audio Recording for Audio Capture in System Settings, then reopen the app if macOS asks.")
+            throw CaptureError("Allow Screen & System Audio Recording for Audio Capture in System Settings, then reopen the app if macOS asks.",
+                               settings: .systemAudio)
         }
         let content = try await SCShareableContent.excludingDesktopWindows(false, onScreenWindowsOnly: true)
         guard let display = content.displays.first(where: { $0.displayID == CGMainDisplayID() })

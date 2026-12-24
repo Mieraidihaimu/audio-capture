@@ -79,7 +79,15 @@ xcrun lipo -create "$scratch/AudioCapture-arm64" "$scratch/AudioCapture-x86_64" 
     -output "$bundle/Contents/MacOS/AudioCapture"
 install_name_tool -add_rpath "@executable_path/../Frameworks" "$bundle/Contents/MacOS/AudioCapture"
 
-sign_identity="${DEVELOPER_ID_APPLICATION:--}"
+sign_identity="${DEVELOPER_ID_APPLICATION:-}"
+if [[ -z "$sign_identity" ]]; then
+    sign_identity=$(security find-identity -v -p codesigning \
+        | awk '/"(Developer ID Application|Apple Development):/ && !found++ { print $2 }')
+fi
+if [[ -z "$sign_identity" ]]; then
+    sign_identity=-
+    printf 'Warning: signing ad hoc. macOS treats each build as a new app, so permissions must be granted again after every build.\n' >&2
+fi
 sign_args=(--force --sign "$sign_identity" --options runtime)
 if [[ "$sign_identity" != "-" ]]; then
     sign_args+=(--timestamp)

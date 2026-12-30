@@ -681,8 +681,8 @@ final class TranscriptLibrary: ObservableObject {
         var lastTimestamp: TimeInterval = 0
         for segment in TranscriptParser.parse(text: raw) {
             let text = segment.text.trimmingCharacters(in: .whitespaces)
-            guard !text.isEmpty, text != "No speech detected." else { continue }
             lastTimestamp = segment.time ?? lastTimestamp
+            guard !text.isEmpty, segment.time != nil || text != "No speech detected." else { continue }
             cues.append(TranscriptCue(startSeconds: lastTimestamp, speaker: speaker, text: text))
         }
         return cues

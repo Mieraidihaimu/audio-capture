@@ -68,9 +68,9 @@ struct ExportTests {
     @Test("Minute timestamps and legacy hour timestamps share one timeline")
     @MainActor
     func testMinuteTimestamps() {
-        let raw = "[01:23] Start\n[01:02:03] Middle\n[123:45] End\n"
+        let raw = "[01:23]\nStart\n[01:02:03] Middle\n[123:45] No speech detected.\n"
         let cues = TranscriptLibrary.parseCues(from: raw)
         #expect(cues.map(\.startSeconds) == [83, 3723, 7425])
-        #expect(cues.map(\.text) == ["Start", "Middle", "End"])
+        #expect(cues.map(\.text) == ["Start", "Middle", "No speech detected."])
     }
 }

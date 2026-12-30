@@ -664,7 +664,7 @@ final class TranscriptLibrary: ObservableObject {
 
     static func plainText(_ text: String) -> String {
         text.replacingOccurrences(
-            of: #"(?m)^\[(?:\d+:)?\d{2}:\d{2}(?:[.,]\d+)?\][ \t]*"#, with: "", options: .regularExpression
+            of: #"(?m)^\[(?:\d+:)?\d+:\d{2}(?:[.,]\d+)?\][ \t]*"#, with: "", options: .regularExpression
         ).trimmingCharacters(in: .whitespacesAndNewlines)
     }
 
@@ -679,30 +679,11 @@ final class TranscriptLibrary: ObservableObject {
     static func parseCues(from raw: String, speaker: String? = nil) -> [TranscriptCue] {
         var cues: [TranscriptCue] = []
         var lastTimestamp: TimeInterval = 0
-        let lines = raw.components(separatedBy: .newlines)
-        let regex = try? NSRegularExpression(pattern: #"^\[(\d{2}):(\d{2}):(\d{2})\]\s*(.*)$"#)
-
-        for rawLine in lines {
-            let line = rawLine.trimmingCharacters(in: .whitespacesAndNewlines)
-            guard !line.isEmpty, line != "No speech detected." else { continue }
-            let nsRange = NSRange(line.startIndex..<line.endIndex, in: line)
-            if let match = regex?.firstMatch(in: line, range: nsRange),
-               let hRange = Range(match.range(at: 1), in: line),
-               let mRange = Range(match.range(at: 2), in: line),
-               let sRange = Range(match.range(at: 3), in: line),
-               let textRange = Range(match.range(at: 4), in: line) {
-                let hours = Double(line[hRange]) ?? 0
-                let mins = Double(line[mRange]) ?? 0
-                let secs = Double(line[sRange]) ?? 0
-                let start = hours * 3600 + mins * 60 + secs
-                lastTimestamp = start
-                let text = String(line[textRange]).trimmingCharacters(in: .whitespaces)
-                if !text.isEmpty {
-                    cues.append(TranscriptCue(startSeconds: start, speaker: speaker, text: text))
-                }
-            } else {
-                cues.append(TranscriptCue(startSeconds: lastTimestamp, speaker: speaker, text: line))
-            }
+        for segment in TranscriptParser.parse(text: raw) {
+            let text = segment.text.trimmingCharacters(in: .whitespaces)
+            lastTimestamp = segment.time ?? lastTimestamp
+            guard !text.isEmpty, segment.time != nil || text != "No speech detected." else { continue }
+            cues.append(TranscriptCue(startSeconds: lastTimestamp, speaker: speaker, text: text))
         }
         return cues
     }

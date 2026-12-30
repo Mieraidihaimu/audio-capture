@@ -422,7 +422,7 @@ struct TranscriptSegment: Identifiable, Equatable, Sendable {
 enum TranscriptParser: Sendable {
     private static let regex: NSRegularExpression = {
         try! NSRegularExpression(
-            pattern: #"^\[(?:(?:(\d+):)?(\d{1,2}):(\d{2}(?:[.,]\d+)?))\][ \t]*(.*)$"#
+            pattern: #"^\[(?:(?:(\d+):)?(\d+):(\d{2}(?:[.,]\d+)?))\][ \t]*(.*)$"#
         )
     }()
 

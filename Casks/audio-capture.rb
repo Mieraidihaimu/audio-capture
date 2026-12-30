@@ -4,7 +4,7 @@ cask "audio-capture" do
 
   url "https://github.com/Mieraidihaimu/audio-capture/releases/download/v#{version}/AudioCapture-#{version}.dmg"
   name "Audio Capture"
-  desc "Native macOS menu bar audio recorder with local WhisperKit transcription"
+  desc "Native macOS menu bar audio recorder with local TinyASR transcription"
   homepage "https://github.com/Mieraidihaimu/audio-capture"
 
   depends_on macos: ">= :tahoe"

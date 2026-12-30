@@ -1,8 +1,9 @@
 import Accelerate
+import AudioToolbox
 import AVFoundation
 import Foundation
 import os
-import WhisperKit
+import TinyASR
 
 private let log = Logger(subsystem: "AudioCapture", category: "SessionTranscriber")
 
@@ -32,65 +33,90 @@ struct TranscriptionSummary {
     var microphoneText: String?
 }
 
-enum WhisperModelChoice: String, CaseIterable, Identifiable {
-    case bundledBase = "openai_whisper-base"
-    case small = "openai_whisper-small"
-    case distilLargeV3 = "distil-whisper_distil-large-v3"
-    case largeV3Turbo = "openai_whisper-large-v3-turbo"
+struct TinyASRModelChoice: Hashable {
+    let pack: String
+    let languages: [String]
 
-    var id: String { rawValue }
-
-    var displayName: String {
-        switch self {
-        case .bundledBase: "Whisper Base (Bundled · Offline)"
-        case .small: "Whisper Small (~500 MB)"
-        case .distilLargeV3: "Distil Large v3 (English only · ~1.5 GB)"
-        case .largeV3Turbo: "Whisper Large v3 Turbo (~630 MB)"
-        }
+    private init(_ pack: String, _ languages: String...) {
+        self.pack = pack
+        self.languages = languages.isEmpty ? [pack] : languages
     }
 
-    /// Folder name in argmaxinc/whisperkit-coreml. Raw values are saved in preferences, so they stay fixed.
-    var modelFolder: String {
-        switch self {
-        case .largeV3Turbo: "openai_whisper-large-v3-v20240930_626MB"
-        default: rawValue
-        }
-    }
-
-    var isBundled: Bool { self == .bundledBase }
+    // A pack can contain several decoders. Use one pack per selectable language.
+    static let all: [Self] = [
+        .init("en-ru-uk", "en", "ru", "uk"),
+        .init("en-es-it-pt", "es", "it", "pt"),
+        .init("en-km", "km"),
+        .init("fr-de", "fr", "de"),
+        .init("bg-sr-hr-bs-sl-mk", "bg", "sr", "hr", "bs", "sl", "mk"),
+        .init("gu-bn-pa-si-or-as", "gu", "bn", "pa", "si", "or", "as"),
+        .init("hi-mr-ur", "hi", "mr", "ur"),
+        .init("hu-fi-et", "hu", "fi", "et"),
+        .init("id-ms", "id", "ms"),
+        .init("ka-hy", "ka", "hy"),
+        .init("kk-ky", "kk", "ky"),
+        .init("ku", "ku", "ckb"),
+        .init("lt-lv", "lt", "lv"),
+        .init("nl-sv-no-da-is-af", "nl", "sv", "nb", "nn", "da", "is", "af"),
+        .init("pl-cs-sk", "pl", "cs", "sk"),
+        .init("ro-sq", "ro", "sq"),
+        .init("ta-te-kn-ml", "ta", "te", "kn", "ml"),
+        .init("th-lo", "th", "lo"),
+        .init("tr-az", "tr", "az"),
+        .init("tt-ba", "tt", "ba"),
+        .init("am"), .init("ar"), .init("be"), .init("el"), .init("fa"),
+        .init("he"), .init("ja"), .init("ko"), .init("mn"), .init("my"),
+        .init("tg"), .init("tk"), .init("uz"), .init("vi"), .init("yue"), .init("zh")
+    ]
 }
 
 struct TranscriptionLanguage: Hashable, Identifiable {
     let code: String
+    let model: TinyASRModelChoice
 
     var id: String { code }
     var name: String { Locale.current.localizedString(forLanguageCode: code) ?? code }
 
-    init?(code: String) {
-        guard Constants.languages.values.contains(code) else { return nil }
-        self.code = code
+    var decoderCode: String {
+        switch code {
+        case "zh": "zh-Hans"
+        case "uz": "uz-Latn"
+        case "nb": "no-Bokmål"
+        case "nn": "no-Nynorsk"
+        case "ku": "ku-Kurmanji"
+        case "ckb": "ku-Sorani"
+        default: code
+        }
     }
 
-    static let all = Set(Constants.languages.values)
+    init?(code: String) {
+        let code = code == "no" ? "nb" : code
+        guard let model = TinyASRModelChoice.all.first(where: { $0.languages.contains(code) }) else { return nil }
+        self.code = code
+        self.model = model
+    }
+
+    static let english = TranscriptionLanguage(code: "en")!
+    static let all = TinyASRModelChoice.all.flatMap(\.languages)
         .compactMap(TranscriptionLanguage.init(code:))
         .sorted { $0.name.localizedStandardCompare($1.name) == .orderedAscending }
 }
 
 actor SessionTranscriber {
     private let resources: URL?
-    private var pipeline: WhisperKit?
-    private var loadedModelChoice: WhisperModelChoice?
+    private var loaded: (choice: TinyASRModelChoice, model: TinyASR.Model)?
 
-    init(resources: URL? = Bundle.main.resourceURL?.appending(path: "WhisperKit")) {
+    init(resources: URL? = Bundle.main.resourceURL?.appending(path: "TinyASR")) {
         self.resources = resources
     }
 
     func transcribe(
         session: URL,
-        modelChoice: WhisperModelChoice = .bundledBase,
+        modelChoice: TinyASRModelChoice? = nil,
         language: TranscriptionLanguage? = nil,
         progress: @MainActor @Sendable (String) -> Void
     ) async throws -> TranscriptionSummary {
+        try Task.checkCancellation()
         let tracks = RecordingTrack.allCases.filter { track in
             let values = try? track.audioURL(in: session).resourceValues(forKeys: [.isRegularFileKey])
             return values?.isRegularFile == true
@@ -104,42 +130,38 @@ actor SessionTranscriber {
             return TranscriptionSummary()
         }
 
-        log.info("Starting transcription for \(session.lastPathComponent) (\(pending.count) track(s) pending, model=\(modelChoice.rawValue))")
-        await progress(modelChoice.isBundled ? "Preparing Whisper Base model…" : "Preparing \(modelChoice.displayName)…")
-        let pipeline = try await prepareModel(choice: modelChoice)
-        let inputOptions = AudioInputOptions(audioLoadingMode: .incremental)
-        let decodingOptions = Self.decodingOptions(model: modelChoice, language: language)
+        let language = language ?? .english
+        let choice = modelChoice ?? language.model
+        await progress("Preparing TinyASR for \(language.name)…")
 
         var summary = TranscriptionSummary()
         for track in pending {
             try Task.checkCancellation()
             await progress("Transcribing \(track.title.lowercased())…")
             do {
-                // Whisper invents words such as "you" when given pure silence.
-                let results = try Self.hasSignal(track.audioURL(in: session)) ? await pipeline.transcribe(
-                    audioPath: track.audioURL(in: session).path,
-                    audioInputOptions: inputOptions,
-                    decodeOptions: decodingOptions
-                ) : []
-                try Task.checkCancellation()
-                let speech = results.flatMap(\.segments).compactMap { segment -> (start: Float, text: String)? in
-                    let text = segment.text.trimmingCharacters(in: .whitespacesAndNewlines)
-                    guard !text.isEmpty, !Self.isSilenceMarker(text) else { return nil }
-                    return (start: segment.start, text: text)
+                let url = track.audioURL(in: session)
+                let words: [Word]
+                if try Self.hasSignal(url) {
+                    let model = try prepareModel(choice)
+                    try Task.checkCancellation()
+                    let recognizer = try model.makeFileRecognizer(language: language.decoderCode)
+                    words = try Self.recognize(url, with: recognizer)
+                } else {
+                    words = []
                 }
-                let lines = speech.map { "[\(timestamp($0.start))] \($0.text)" }
-                let text = lines.isEmpty ? "No speech detected.\n" : lines.joined(separator: "\n") + "\n"
+                try Task.checkCancellation()
+                let transcript = Self.format(words)
 
                 // Move a complete file into place without replacing an existing transcript.
                 let temporary = session.appendingPathComponent(".\(UUID().uuidString).transcript")
                 defer { try? FileManager.default.removeItem(at: temporary) }
-                try text.write(to: temporary, atomically: true, encoding: .utf8)
+                try transcript.lines.write(to: temporary, atomically: true, encoding: .utf8)
                 try Task.checkCancellation()
                 try FileManager.default.moveItem(at: temporary, to: track.transcriptURL(in: session))
                 summary.savedCount += 1
                 log.info("Saved transcript for \(track.title.lowercased()) in \(session.lastPathComponent)")
                 if track == .microphone {
-                    summary.microphoneText = speech.map(\.text).joined(separator: " ")
+                    summary.microphoneText = transcript.plain
                 }
             } catch {
                 try Task.checkCancellation()
@@ -151,27 +173,12 @@ actor SessionTranscriber {
         return summary
     }
 
-    static func decodingOptions(model: WhisperModelChoice, language: TranscriptionLanguage?) -> DecodingOptions {
-        // Distil Large v3 was only trained on English.
-        let code = switch (model, language?.code) {
-        case (.distilLargeV3, _): "en"
-        // Only Large v3 has a Cantonese token. WhisperKit would fall back to English without it.
-        case (.bundledBase, "yue"), (.small, "yue"): "zh"
-        case (_, let code): code
-        }
-        return DecodingOptions(
-            language: code,
-            detectLanguage: code == nil,
-            skipSpecialTokens: true,
-            chunkingStrategy: .vad
-        )
-    }
-
     /// Whether any sample is louder than about -80 dBFS. Stops at the first one.
     static func hasSignal(_ url: URL) throws -> Bool {
         let file = try AVAudioFile(forReading: url)
         guard let buffer = AVAudioPCMBuffer(pcmFormat: file.processingFormat, frameCapacity: 65_536) else { return true }
         while file.framePosition < file.length {
+            try Task.checkCancellation()
             try file.read(into: buffer)
             guard buffer.frameLength > 0, let channels = buffer.floatChannelData else { break }
             for channel in 0..<Int(buffer.format.channelCount) {
@@ -183,80 +190,81 @@ actor SessionTranscriber {
         return false
     }
 
-    /// Whisper writes markers such as "[BLANK_AUDIO]" or "(silence)" for quiet passages.
     static func isSilenceMarker(_ text: String) -> Bool {
         text.wholeMatch(of: /(?i)[\[(]\s*(blank[_ ]audio|silence)\s*[\])]/) != nil
     }
 
-    private func prepareModel(choice: WhisperModelChoice) async throws -> WhisperKit {
-        if let pipeline, loadedModelChoice == choice { return pipeline }
-        try Task.checkCancellation()
-
-        #if arch(x86_64)
-        let compute = ModelComputeOptions(melCompute: .cpuOnly, audioEncoderCompute: .cpuOnly,
-                                          textDecoderCompute: .cpuOnly)
-        #else
-        let compute = ModelComputeOptions()
-        #endif
-
-        if choice.isBundled {
-            guard let resources else {
-                throw CaptureError("Whisper Base files are missing. Extract a fresh copy of Audio Capture.")
-            }
-            let modelFolder = resources.appending(path: "models/argmaxinc/whisperkit-coreml/openai_whisper-base")
-            let tokenizerFolder = resources.appending(path: "models/openai/whisper-base")
-            let tokenizerFiles = ["tokenizer.json", "tokenizer_config.json"]
-            guard tokenizerFiles.allSatisfy({
-                FileManager.default.fileExists(atPath: tokenizerFolder.appending(path: $0).path)
-            }) else {
-                throw CaptureError("Whisper Base tokenizer files are missing. Extract a fresh copy of Audio Capture.")
-            }
-
-            do {
-                log.info("Loading WhisperKit model from \(modelFolder.lastPathComponent)...")
-                let loaded = try await WhisperKit(WhisperKitConfig(
-                    modelFolder: modelFolder.path,
-                    tokenizerFolder: tokenizerFolder,
-                    computeOptions: compute,
-                    verbose: false,
-                    load: true,
-                    download: false
-                ))
-                try Task.checkCancellation()
-                pipeline = loaded
-                loadedModelChoice = choice
-                log.info("WhisperKit model ready")
-                return loaded
-            } catch {
-                try Task.checkCancellation()
-                log.error("WhisperKit model loading failed: \(error.localizedDescription)")
-                throw CaptureError("Could not load the bundled Whisper Base files. \(error.localizedDescription)")
-            }
-        } else {
-            do {
-                log.info("Loading/downloading WhisperKit model \(choice.rawValue)...")
-                let loaded = try await WhisperKit(WhisperKitConfig(
-                    model: choice.modelFolder,
-                    computeOptions: compute,
-                    verbose: false,
-                    load: true,
-                    download: true
-                ))
-                try Task.checkCancellation()
-                pipeline = loaded
-                loadedModelChoice = choice
-                log.info("WhisperKit model \(choice.rawValue) ready")
-                return loaded
-            } catch {
-                try Task.checkCancellation()
-                log.error("WhisperKit model \(choice.rawValue) loading failed: \(error.localizedDescription)")
-                throw CaptureError("Could not load \(choice.displayName). Check your internet connection or switch to Whisper Base (Bundled). \(error.localizedDescription)")
-            }
-        }
+    private func prepareModel(_ choice: TinyASRModelChoice) throws -> TinyASR.Model {
+        if let loaded, loaded.choice == choice { return loaded.model }
+        guard let resources else { throw CaptureError("Missing TinyASR resources.") }
+        let model = try TinyASR.Model(
+            asrURL: resources.appending(path: choice.pack + ".tzf"),
+            vadURL: resources.appending(path: "silero_vad.onnx"),
+            threads: 4
+        )
+        loaded = (choice, model)
+        return model
     }
 
-    private func timestamp(_ offset: Float) -> String {
+    // Feed bounded chunks so cancellation can interrupt long recordings between native calls.
+    private static func recognize(_ url: URL, with recognizer: FileRecognizer) throws -> [Word] {
+        var handle: ExtAudioFileRef?
+        try checkAudio(ExtAudioFileOpenURL(url as CFURL, &handle), "Opening audio")
+        guard let file = handle else { throw CaptureError("Could not open audio.") }
+        defer { ExtAudioFileDispose(file) }
+        guard let format = AVAudioFormat(standardFormatWithSampleRate: 16_000, channels: 1),
+              let buffer = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: 8192),
+              let samples = buffer.floatChannelData?[0] else {
+            throw CaptureError("Could not allocate TinyASR audio buffer.")
+        }
+        try checkAudio(ExtAudioFileSetProperty(
+            file, kExtAudioFileProperty_ClientDataFormat,
+            UInt32(MemoryLayout<AudioStreamBasicDescription>.size), format.streamDescription
+        ), "Converting audio for TinyASR")
+
+        var words: [Word] = []
+        while true {
+            try Task.checkCancellation()
+            var frames = buffer.frameCapacity
+            buffer.frameLength = frames
+            try checkAudio(ExtAudioFileRead(file, &frames, buffer.mutableAudioBufferList), "Reading audio")
+            guard frames > 0 else { break }
+            let pcm = UnsafeBufferPointer(start: samples, count: Int(frames)).map {
+                $0.isFinite ? min(1, max(-1, $0)) : 0
+            }
+            words += try recognizer.push(pcm)
+        }
+        words += try recognizer.finish()
+        return words
+    }
+
+    static func format(_ words: [Word]) -> (lines: String, plain: String) {
+        var lines: [String] = []
+        var speech: [Word] = []
+        var phrase: [Word] = []
+        func flush() {
+            let text = Word.render(phrase).trimmingCharacters(in: .whitespacesAndNewlines)
+            guard let first = phrase.first, !text.isEmpty, !isSilenceMarker(text) else { return }
+            lines.append("[\(timestamp(first.start))] \(text)")
+            speech += phrase
+        }
+        for word in words {
+            let text = word.text.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !text.isEmpty, !isSilenceMarker(text) else { continue }
+            if let first = phrase.first, let previous = phrase.last,
+               word.start - previous.end >= 0.8 || word.start - first.start >= 10 {
+                flush()
+                phrase.removeAll(keepingCapacity: true)
+            }
+            phrase.append(word)
+        }
+        flush()
+        let linesText = lines.isEmpty ? "No speech detected.\n" : lines.joined(separator: "\n") + "\n"
+        return (linesText, Word.render(speech).trimmingCharacters(in: .whitespacesAndNewlines))
+    }
+
+    private static func timestamp(_ offset: Double) -> String {
         let seconds = Int64(offset.isFinite ? max(0, offset) : 0)
-        return String(format: "%02lld:%02lld:%02lld", seconds / 3600, seconds / 60 % 60, seconds % 60)
+        return String(format: "%02lld:%02lld", seconds / 60, seconds % 60)
     }
 }

@@ -21,12 +21,12 @@ Thank you for your interest in contributing to **Audio Capture**!
    swift test
    ```
 
-3. Build the universal `.app` bundle (this also downloads and verifies the bundled Whisper Base Core ML model):
+3. Build the universal `.app` bundle (this also downloads and verifies the bundled TinyASR language packs and Silero VAD):
    ```sh
    ./build.sh
    open "build/Audio Capture.app"
    ```
-   > **Tip:** To reuse a previously downloaded WhisperKit model directory, set `WHISPERKIT_CACHE_DIR` before running `./build.sh`.
+   > **Tip:** To reuse a directory containing the compressed archives listed in `TinyASR.sha256`, set `TINYASR_CACHE_DIR` before running `./build.sh`.
 
 4. Optionally package a distributable `.dmg`:
    ```sh
@@ -39,7 +39,7 @@ Thank you for your interest in contributing to **Audio Capture**!
 - `Sources/Recorder.swift` — Recording lifecycle, audio levels, and dictation clipboard/auto-paste
 - `Sources/ProcessTap.swift` — Core Audio process taps and private aggregate device setup
 - `Sources/OtherInputs.swift` — ScreenCaptureKit system audio & `AVAudioEngine` microphone capture
-- `Sources/SessionTranscriber.swift` — WhisperKit Core ML transcription pipeline
+- `Sources/SessionTranscriber.swift` — TinyASR transcription pipeline
 - `Sources/TranscriptLibrary.swift` & `Sources/TranscriptSearchIndex.swift` — Session storage, exports, and SQLite FTS5 search
 - `Sources/TranscriptsView.swift` — Library window, audio playback bar, and export menus
 - `Sources/ScratchpadView.swift` & `Sources/BookmarkShortcut.swift` — Live scratchpad and `⌘⇧M` bookmarks

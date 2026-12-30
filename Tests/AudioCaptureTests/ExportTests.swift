@@ -2,7 +2,7 @@ import Foundation
 import Testing
 @testable import AudioCapture
 
-@Suite("Export & Model Tests")
+@Suite("Export Tests")
 struct ExportTests {
 
     @Test("SRT formatting produces valid numbered cues with comma milliseconds")
@@ -65,11 +65,12 @@ struct ExportTests {
         #expect(TranscriptLibrary.vttContent(from: "No speech detected.\n") == "WEBVTT\n")
     }
 
-    @Test("WhisperModelChoice marks only bundledBase as bundled")
-    func testWhisperModelChoice() {
-        #expect(WhisperModelChoice.bundledBase.isBundled == true)
-        #expect(WhisperModelChoice.small.isBundled == false)
-        #expect(WhisperModelChoice.distilLargeV3.isBundled == false)
-        #expect(WhisperModelChoice.largeV3Turbo.isBundled == false)
+    @Test("Minute timestamps and legacy hour timestamps share one timeline")
+    @MainActor
+    func testMinuteTimestamps() {
+        let raw = "[01:23] Start\n[01:02:03] Middle\n[123:45] End\n"
+        let cues = TranscriptLibrary.parseCues(from: raw)
+        #expect(cues.map(\.startSeconds) == [83, 3723, 7425])
+        #expect(cues.map(\.text) == ["Start", "Middle", "End"])
     }
 }

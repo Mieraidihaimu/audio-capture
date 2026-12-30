@@ -33,11 +33,8 @@ final class Recorder: ObservableObject {
     @Published var autoPasteDictation: Bool {
         didSet { UserDefaults.standard.set(autoPasteDictation, forKey: "autoPasteDictation") }
     }
-    @Published var whisperModel: WhisperModelChoice {
-        didSet { UserDefaults.standard.set(whisperModel.rawValue, forKey: "whisperModel") }
-    }
-    @Published var transcriptionLanguage: TranscriptionLanguage? {
-        didSet { UserDefaults.standard.set(transcriptionLanguage?.code, forKey: "transcriptionLanguage") }
+    @Published var tinyASRModel: TranscriptionLanguage {
+        didSet { UserDefaults.standard.set(tinyASRModel.code, forKey: "tinyASRModel") }
     }
     @Published var autoGenerateBrief: Bool {
         didSet { UserDefaults.standard.set(autoGenerateBrief, forKey: "autoGenerateBrief") }
@@ -104,9 +101,8 @@ final class Recorder: ObservableObject {
         includeMic = defaults.object(forKey: "includeMicrophone") as? Bool ?? true
         autoTranscribe = defaults.object(forKey: "transcribeAfterRecording") as? Bool ?? true
         autoPasteDictation = defaults.object(forKey: "autoPasteDictation") as? Bool ?? true
-        whisperModel = defaults.string(forKey: "whisperModel").flatMap(WhisperModelChoice.init(rawValue:))
-            ?? .bundledBase
-        transcriptionLanguage = defaults.string(forKey: "transcriptionLanguage").flatMap(TranscriptionLanguage.init(code:))
+        let savedLanguage = defaults.string(forKey: "tinyASRModel") ?? defaults.string(forKey: "transcriptionLanguage")
+        tinyASRModel = savedLanguage.flatMap(TranscriptionLanguage.init(code:)) ?? .english
         autoGenerateBrief = defaults.object(forKey: "autoGenerateBrief") as? Bool ?? true
         defaultBriefTemplate = defaults.string(forKey: "defaultBriefTemplate").flatMap(BriefTemplate.init(rawValue:))
             ?? .executiveBrief
@@ -520,8 +516,8 @@ final class Recorder: ObservableObject {
                 }
             }
             do {
-                let summary = try await transcriber.transcribe(session: session, modelChoice: whisperModel,
-                                                                language: transcriptionLanguage) { [weak self] stage in
+                let summary = try await transcriber.transcribe(session: session, modelChoice: tinyASRModel.model,
+                                                                language: tinyASRModel) { [weak self] stage in
                     if self?.transcription?.isCancelled == false {
                         self?.transcriptionStage = stage
                         if self?.isDictating == true {
@@ -574,7 +570,7 @@ final class Recorder: ObservableObject {
         guard MeetingIntelligenceService.shared.modelAvailability().isAvailable else { return }
         let library = transcriptLibrary
         Task.detached(priority: .utility) {
-            // Brief thermal/ANE cooldown after WhisperKit transcription finishes.
+            // Allow a brief cooldown after transcription.
             try? await Task.sleep(for: .seconds(1.5))
             guard !Task.isCancelled else { return }
             let inputs = await MainActor.run {

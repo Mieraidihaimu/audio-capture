@@ -1,6 +1,6 @@
 # Audio Capture
 
-**Native macOS menu bar audio recorder & 100% local WhisperKit transcription — no cloud, no bots, no subscriptions.**
+**Native macOS menu bar audio recorder & 100% local TinyASR transcription — no cloud, no bots, no subscriptions.**
 
 [![Latest Release](https://img.shields.io/github/v/release/Mieraidihaimu/audio-capture?style=flat-square)](https://github.com/Mieraidihaimu/audio-capture/releases/latest)
 [![macOS 26+](https://img.shields.io/badge/macOS-Tahoe%2026%2B-blue?style=flat-square&logo=apple)](https://github.com/Mieraidihaimu/audio-capture)
@@ -42,7 +42,7 @@ done
 ## Why Audio Capture?
 
 - **Zero-bot meeting capture:** Records directly via Core Audio process taps and ScreenCaptureKit — no intrusive bot ever joins your Zoom, Meet, or Teams call.
-- **100% local & private:** Audio files and WhisperKit Core ML transcription never leave your Mac. Works offline from the first launch with the bundled Whisper Base model.
+- **100% local & private:** Audio files and TinyASR transcription never leave your Mac. Works offline from the first launch with the bundled TinyASR models.
 - **Native & lightweight:** Written in Swift and SwiftUI as a universal binary for macOS Tahoe 26+. Lives quietly in your menu bar.
 - **Open source (MIT):** Inspect every line of audio capture, storage, and transcription code.
 
@@ -64,7 +64,7 @@ Click the waveform icon in the menu bar and choose **Start Recording** (or press
 
 ### 2. Push-to-Talk Dictation Anywhere
 - Hold **Option–Space** (or **Control–Shift–Space**) from any app to dictate, and release to transcribe.
-- A floating waveform overlay responds to your mic level, transcribes locally with WhisperKit, copies the text to your clipboard, and optionally **auto-pastes (`⌘V`)** into the active app while restoring your previous clipboard.
+- A floating waveform overlay responds to your mic level, transcribes locally with TinyASR, copies the text to your clipboard, and optionally **auto-pastes (`⌘V`)** into the active app while restoring your previous clipboard.
 
 ### 3. On-Device Meeting Intelligence & Live Scratchpad Synthesis
 - **100% Local Briefs (`FoundationModels`):** Automatically or on-demand synthesize recordings and your timestamped Live Scratchpad notes into structured **Executive Summaries, Key Decisions, Action Items, and Open Questions** using Apple Intelligence on macOS 26+.
@@ -77,10 +77,11 @@ Click the waveform icon in the menu bar and choose **Start Recording** (or press
 - **Multiple export formats:** Plain Text (`.txt`), Markdown (`.md`), Meeting Brief (`.md`), SubRip (`.srt`), WebVTT (`.vtt`), and compressed **M4A (`.m4a`)** audio.
 - **Live Scratchpad & Bookmarks:** Take timestamped notes or drop `⌘⇧M` bookmarks while recording, and play back audio directly inside the transcript detail view.
 
-### 5. Choice of Local WhisperKit Models
-- **Whisper Base** is bundled and SHA-256 verified inside the app for instant offline transcription.
-- Switch to larger Core ML models (**Whisper Small**, **Distil Large v3**, or **Whisper Large v3 Turbo**) in **Settings → Recording** when you want higher accuracy. Distil Large v3 is English only.
-- Set **Spoken language** in the same place to stop Whisper guessing the language on short or quiet audio.
+### 5. Offline TinyASR transcription
+
+Choose the spoken language under **Settings → Recording → Transcription model** for both recordings and dictation. TinyASRSwift requires an explicit language. Audio Capture uses your previous supported language or defaults to English. The matching language pack and Silero voice activity detector run locally without a first-use download.
+
+Each track gets its own transcript with lines such as `[01:23] Welcome back.` Minutes continue past 59. Dictation copies just the spoken text.
 
 ### 6. Apple Shortcuts & Automation
 Built-in `AppIntents` actions for Apple Shortcuts:
@@ -114,7 +115,7 @@ swift test
 open "build/Audio Capture.app"
 ```
 
-`./build.sh` builds a universal (`arm64` + `x86_64`) binary, fetches and SHA-256-verifies the bundled Whisper Base model files, and signs the bundle with your Apple Development or Developer ID certificate if you have one (otherwise ad hoc, which loses macOS permissions on every rebuild). Set `WHISPERKIT_CACHE_DIR` to reuse an existing model cache, or run `./package-dmg.sh` to create a distributable `.dmg`.
+`./build.sh` builds a universal (`arm64` + `x86_64`) binary, fetches and SHA-256-verifies the bundled TinyASR model files (about 1.3 GB compressed), and signs the bundle with your Apple Development or Developer ID certificate if you have one (otherwise ad hoc, which loses macOS permissions on every rebuild). Set `TINYASR_CACHE_DIR` to reuse an existing model cache, or run `./package-dmg.sh` to create a distributable `.dmg`.
 
 See [CONTRIBUTING.md](CONTRIBUTING.md) for architecture notes and PR guidelines.
 

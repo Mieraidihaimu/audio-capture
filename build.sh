@@ -15,41 +15,25 @@ fi
 scratch=$(mktemp -d "${TMPDIR:-/tmp}/audio-capture.XXXXXX")
 trap 'rm -rf "$scratch"' EXIT
 bundle="$scratch/Audio Capture.app"
-model_resources="$bundle/Contents/Resources/WhisperKit"
+model_resources="$bundle/Contents/Resources/TinyASR"
 mkdir -p "$bundle/Contents/MacOS" "$model_resources"
 cp "$source_dir/Info.plist" "$bundle/Contents/Info.plist"
 
-printf 'Preparing bundled Whisper Base files\n'
+printf 'Preparing bundled TinyASR language packs and Silero VAD\n'
+revision=0b8ad96c026b90e3d47e20fa2b3d7b0c87a68239
 while read -r checksum file; do
-    case "$file" in
-        models/argmaxinc/whisperkit-coreml/openai_whisper-base/*)
-            repo=argmaxinc/whisperkit-coreml
-            revision=0f63a7800b00dd0226abd051b906c246e1907482
-            ;;
-        models/openai/whisper-base/*)
-            repo=openai/whisper-base
-            revision=e37978b90ca9030d5170a5c07aadb050351a65bb
-            ;;
-        *)
-            printf 'Unexpected model file in manifest: %s\n' "$file" >&2
-            exit 1
-            ;;
-    esac
-
-    target="$model_resources/$file"
-    mkdir -p "$(dirname "$target")"
-    if [[ -n "${WHISPERKIT_CACHE_DIR:-}" && -f "$WHISPERKIT_CACHE_DIR/$file" ]]; then
-        cp "$WHISPERKIT_CACHE_DIR/$file" "$target"
+    [[ "$file" =~ ^[a-z_-]+\.(tzf|onnx)\.gz$ ]] || exit 1
+    archive="$scratch/$file"
+    if [[ -n "${TINYASR_CACHE_DIR:-}" && -f "$TINYASR_CACHE_DIR/$file" ]]; then
+        cp "$TINYASR_CACHE_DIR/$file" "$archive"
     else
-        remote_path=${file#models/"$repo"/}
-        /usr/bin/curl --fail --silent --show-error --location --retry 2 --max-time 180 \
-            --output "$target" "https://huggingface.co/$repo/resolve/$revision/$remote_path"
+        /usr/bin/curl --fail --silent --show-error --location --retry 3 --max-time 180 \
+            --output "$archive" "https://huggingface.co/TelegramMessenger/TinyASR/resolve/$revision/models/$file"
     fi
-done < "$source_dir/Whisper Base.sha256"
-(
-    cd "$model_resources"
-    /usr/bin/shasum -a 256 --check --quiet "$source_dir/Whisper Base.sha256"
-)
+    (cd "$scratch" && printf '%s  %s\n' "$checksum" "$file" | /usr/bin/shasum -a 256 --check --quiet)
+    gzip -dc "$archive" > "$model_resources/${file%.gz}"
+    rm "$archive"
+done < "$source_dir/TinyASR.sha256"
 
 for arch in arm64 x86_64; do
     options=(
@@ -64,9 +48,9 @@ for arch in arm64 x86_64; do
     cp "$bin_path/AudioCapture" "$scratch/AudioCapture-$arch"
 done
 
-cp "$scratch/arm64/checkouts/argmax-oss-swift/"{LICENSE,NOTICES} \
-    "$model_resources/"
-cp "$source_dir/Whisper Base Notices.txt" "$model_resources/"
+tinyasr="$scratch/arm64/checkouts/TinyASRSwift"
+cp "$tinyasr/"{LICENSE,NOTICE} "$source_dir/TinyASR Notices.txt" "$model_resources/"
+cp -R "$tinyasr/ThirdParty/Rust" "$model_resources/"
 cp "$source_dir/Sources/PrivacyInfo.xcprivacy" "$bundle/Contents/Resources/PrivacyInfo.xcprivacy"
 cp "$source_dir/Sources/AppIcon.icns" "$bundle/Contents/Resources/AppIcon.icns"
 

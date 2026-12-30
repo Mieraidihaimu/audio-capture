@@ -2,6 +2,7 @@ import AudioToolbox
 import AVFoundation
 import Foundation
 import Testing
+import TinyASR
 @testable import AudioCapture
 
 @Suite("Permission & Transcription Settings Tests")
@@ -54,24 +55,76 @@ struct PermissionAndTranscriptionTests {
         #expect(try !SessionTranscriber.hasSignal(url))
     }
 
-    @Test("A chosen language turns detection off")
+    @Test("TinyASR language selection resolves a unique pack and native decoder")
     func testDecodingLanguage() {
-        let automatic = SessionTranscriber.decodingOptions(model: .bundledBase, language: nil)
-        #expect(automatic.language == nil)
-        #expect(automatic.detectLanguage)
-
-        let german = SessionTranscriber.decodingOptions(model: .bundledBase, language: TranscriptionLanguage(code: "de"))
-        #expect(german.language == "de")
-        #expect(!german.detectLanguage)
-
-        #expect(SessionTranscriber.decodingOptions(model: .distilLargeV3, language: nil).language == "en")
-
-        let cantonese = TranscriptionLanguage(code: "yue")
-        #expect(cantonese != nil)
-        #expect(SessionTranscriber.decodingOptions(model: .bundledBase, language: cantonese).language == "zh")
-        #expect(SessionTranscriber.decodingOptions(model: .small, language: cantonese).language == "zh")
-        #expect(SessionTranscriber.decodingOptions(model: .largeV3Turbo, language: cantonese).language == "yue")
+        let languages = TranscriptionLanguage.all
+        #expect(Set(languages.map(\.code)).count == languages.count)
+        #expect(TranscriptionLanguage.english.model.pack == "en-ru-uk")
+        #expect(TranscriptionLanguage(code: "de")?.model.pack == "fr-de")
+        #expect(TranscriptionLanguage(code: "zh")?.decoderCode == "zh-Hans")
+        #expect(TranscriptionLanguage(code: "yue")?.model.pack == "yue")
+        #expect(TranscriptionLanguage(code: "no")?.decoderCode == "no-Bokmål")
         #expect(TranscriptionLanguage(code: "nope") == nil)
+    }
+
+    @Test("TinyASR word joins and pauses yield timestamped lines and plain dictation")
+    func testFormatting() throws {
+        let data = Data("""
+        [
+          {"text":"[BLANK_AUDIO]","start":0,"end":0.1},
+          {"text":"Hello","start":1.9,"end":2},
+          {"text":"!","start":2,"end":2.1,"join":true},
+          {"text":"Welcome","start":65.5,"end":66},
+          {"text":"back","start":66,"end":66.4},
+          {"text":"End","start":6023,"end":6024}
+        ]
+        """.utf8)
+        let words = try JSONDecoder().decode([Word].self, from: data)
+        let transcript = SessionTranscriber.format(words)
+        #expect(transcript.lines == "[00:01] Hello!\n[01:05] Welcome back\n[100:23] End\n")
+        #expect(transcript.plain == "Hello! Welcome back End")
+        #expect(SessionTranscriber.format([words[0]]).lines == "No speech detected.\n")
+        #expect(SessionTranscriber.format([]).plain.isEmpty)
+    }
+
+    @Test("Silent tracks save once without loading models or copying a placeholder")
+    func testSilentSession() async throws {
+        let session = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+        try FileManager.default.createDirectory(at: session, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: session) }
+        let format = try #require(AVAudioFormat(standardFormatWithSampleRate: 48_000, channels: 2))
+        let buffer = try #require(AVAudioPCMBuffer(pcmFormat: format, frameCapacity: 1024))
+        buffer.frameLength = 1024
+        for track in RecordingTrack.allCases {
+            try AVAudioFile(forWriting: track.audioURL(in: session), settings: format.settings).write(from: buffer)
+        }
+        let transcriber = SessionTranscriber(resources: nil)
+        let result = try await transcriber.transcribe(session: session) { _ in }
+        #expect(result.savedCount == 2)
+        #expect(result.microphoneText == "")
+        for track in RecordingTrack.allCases {
+            let text = try String(contentsOf: track.transcriptURL(in: session), encoding: .utf8)
+            #expect(text == "No speech detected.\n")
+        }
+        let repeated = try await transcriber.transcribe(session: session) { _ in }
+        #expect(repeated.savedCount == 0)
+    }
+
+    @Test("Bundled TinyASR transcribes a spoken CAF", .enabled(if: ProcessInfo.processInfo.environment["TINYASR_FIXTURE"] != nil))
+    func testBundledTranscription() async throws {
+        let fixture = try #require(ProcessInfo.processInfo.environment["TINYASR_FIXTURE"])
+        let session = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+        try FileManager.default.createDirectory(at: session, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: session) }
+        try FileManager.default.copyItem(at: URL(fileURLWithPath: fixture), to: RecordingTrack.microphone.audioURL(in: session))
+        let resources = URL(fileURLWithPath: "build/Audio Capture.app/Contents/Resources/TinyASR")
+        let result = try await SessionTranscriber(resources: resources).transcribe(session: session) { _ in }
+        #expect(result.errors.isEmpty)
+        let speech = try #require(result.microphoneText)
+        #expect(speech.lowercased().contains("meeting"))
+        let text = try String(contentsOf: RecordingTrack.microphone.transcriptURL(in: session), encoding: .utf8)
+        #expect(text.hasPrefix("[00:"))
+        #expect(text.contains(speech))
     }
 
     @Test("Only whole silence markers are dropped")

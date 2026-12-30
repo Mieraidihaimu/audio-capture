@@ -22,5 +22,11 @@ jobs:
       - name: Run Swift tests
         run: swift test
 
-      - name: Build release binary
-        run: swift build -c release
+      - name: Build universal app with offline models
+        run: ./build.sh
+
+      - name: Verify bundled TinyASR with local speech
+        run: |
+          export TINYASR_FIXTURE="$RUNNER_TEMP/speech.caf"
+          say -v Samantha -o "$TINYASR_FIXTURE" "Welcome to the meeting today."
+          swift test --filter testBundledTranscription

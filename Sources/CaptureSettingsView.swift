@@ -26,23 +26,14 @@ struct CaptureSettingsView: View {
                 Toggle("Include microphone", isOn: $recorder.includeMic)
                 Toggle("Transcribe after recording", isOn: $recorder.autoTranscribe)
 
-                Picker("Transcription model", selection: $recorder.whisperModel) {
-                    ForEach(WhisperModelChoice.allCases) { model in
-                        Text(model.displayName).tag(model)
-                    }
-                }
-                Picker("Spoken language", selection: $recorder.transcriptionLanguage) {
-                    Text("Detect automatically").tag(TranscriptionLanguage?.none)
+                Picker("Transcription model", selection: $recorder.tinyASRModel) {
                     ForEach(TranscriptionLanguage.all) { language in
-                        Text(language.name).tag(Optional(language))
+                        Text("TinyASR · \(language.name)").tag(language)
                     }
                 }
-                .help("Choosing the language avoids wrong guesses on short or quiet audio.")
-                if !recorder.whisperModel.isBundled {
-                    Text("Larger models download once on first use and require an internet connection the first time.")
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                }
+                Text("Choose the spoken language for recording and dictation. TinyASR runs offline and requires a language selection.")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
             }
             .disabled(recorder.phase != .ready)
 

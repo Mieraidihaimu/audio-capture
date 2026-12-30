@@ -1,15 +1,6 @@
 {
-  "originHash" : "1034a94ca66d060bc81a92edf8ed19e4882726c42b78715ff00d137f28d0d6f9",
+  "originHash" : "bc0de9a51844855e802327c2dd6a1e7391e32069f1e9c4fcd125733b29ed8380",
   "pins" : [
-    {
-      "identity" : "argmax-oss-swift",
-      "kind" : "remoteSourceControl",
-      "location" : "https://github.com/argmaxinc/argmax-oss-swift.git",
-      "state" : {
-        "revision" : "1bbc57cb7fe6410248a685b1c5a3c6d56adc2ed4",
-        "version" : "1.1.1"
-      }
-    },
     {
       "identity" : "sparkle",
       "kind" : "remoteSourceControl",
@@ -20,12 +11,12 @@
       }
     },
     {
-      "identity" : "swift-argument-parser",
+      "identity" : "tinyasrswift",
       "kind" : "remoteSourceControl",
-      "location" : "https://github.com/apple/swift-argument-parser.git",
+      "location" : "https://github.com/cayde-6/TinyASRSwift.git",
       "state" : {
-        "revision" : "6a52f3251125d74daf04fcbd5e6f08a75d074382",
-        "version" : "1.8.2"
+        "revision" : "706a0c8591e524e80a542babc6b07658ccfcd8cb",
+        "version" : "0.3.0"
       }
     }
   ],
